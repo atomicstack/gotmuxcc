@@ -63,23 +63,15 @@ func fillFormat(format string, values map[string]string) string {
 	})
 }
 
-func stubTmuxExec(t *testing.T, fn func(socketPath string, args []string) ([]byte, error)) {
+func stubTmuxExec(t *testing.T, fn func(binary string, env []string, socketPath string, args []string) ([]byte, error)) {
 	t.Helper()
 	original := tmuxExecCommand
 	tmuxExecCommand = fn
 	t.Cleanup(func() { tmuxExecCommand = original })
 }
 
-// stubSocketValidation makes newSocket accept any path without running tmux.
-func stubSocketValidation(t *testing.T) {
-	t.Helper()
-	original := tmuxListClients
-	tmuxListClients = func(string) ([]byte, error) { return nil, nil }
-	t.Cleanup(func() { tmuxListClients = original })
-}
-
 func TestNewTmuxWithoutServerYieldsDisconnectedClient(t *testing.T) {
-	stubTmuxExec(t, func(string, []string) ([]byte, error) {
+	stubTmuxExec(t, func(string, []string, string, []string) ([]byte, error) {
 		t.Fatalf("no command should be executed while constructing a client")
 		return nil, nil
 	})
@@ -111,12 +103,11 @@ func TestNewTmuxWithoutServerYieldsDisconnectedClient(t *testing.T) {
 }
 
 func TestNewSessionWithoutServerStartsItThenConnects(t *testing.T) {
-	stubSocketValidation(t)
 	var execMu sync.Mutex
 	var execSocket string
 	var execArgs []string
 	serverStarted := false
-	stubTmuxExec(t, func(socketPath string, args []string) ([]byte, error) {
+	stubTmuxExec(t, func(_ string, _ []string, socketPath string, args []string) ([]byte, error) {
 		execMu.Lock()
 		defer execMu.Unlock()
 		serverStarted = true
@@ -209,7 +200,6 @@ func containsPair(args []string, flag, value string) bool {
 }
 
 func TestCommandsReconnectAfterTransportExit(t *testing.T) {
-	stubSocketValidation(t)
 	reply := func() scriptedResponse {
 		return scriptedResponse{match: "has-session", lines: []string{
 			"%begin 1712000002 1 1",

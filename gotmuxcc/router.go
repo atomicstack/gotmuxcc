@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/atomicstack/gotmuxcc/internal/trace"
 )
@@ -23,6 +24,12 @@ var (
 	// ErrServerExit indicates the tmux server sent a %exit notification.
 	ErrServerExit = errors.New("gotmuxcc: server sent %exit")
 )
+
+// transportExitGrace bounds how long readLoop waits for Done after Lines has
+// closed, and how long observeDone waits for Lines to drain after Done. Every
+// transport closes Lines and then signals Done once its process is reaped, so
+// either bound only fires for one that breaks that contract.
+const transportExitGrace = 5 * time.Second
 
 // controlGuardFlags is the flags field tmux writes on the %begin/%end/%error
 // guards of commands typed by this control client.
@@ -146,13 +153,21 @@ type router struct {
 	// can wait for the router to settle before sending commands.
 	initialCmd  bool
 	initialDone bool
-	ready       chan struct{}
-	readyOnce   sync.Once
+	// initialErr is the error the implicit block ended with, if it failed:
+	// attach-session on a server with no sessions reports "no sessions"
+	// here and then exits, and the constructor needs that verdict.
+	initialErr error
+	ready      chan struct{}
+	readyOnce  sync.Once
 
 	events       chan Event
 	eventsOnce   sync.Once
 	closed       chan struct{}
 	eventsClosed bool
+	// linesDone is closed once readLoop has consumed everything the transport
+	// produced, so observeDone can fail the router with the exit error only
+	// after the last lines tmux wrote before exiting have been handled.
+	linesDone chan struct{}
 }
 
 func newRouter(t controlTransport) *router {
@@ -167,6 +182,7 @@ func newRouterWithInit(t controlTransport, expectInitial bool) *router {
 		events:     make(chan Event, 64),
 		closed:     make(chan struct{}),
 		ready:      make(chan struct{}),
+		linesDone:  make(chan struct{}),
 		initialCmd: expectInitial,
 	}
 
@@ -200,6 +216,19 @@ func (r *router) observeDone() {
 		return
 	}
 	trace.Printf("router", "observeDone received err=%v", err)
+	// Done can arrive while lines tmux wrote on its way out are still
+	// buffered — the whole "no sessions" handshake block, for instance. Let
+	// readLoop handle them first, so the verdict they carry is recorded
+	// rather than discarded by a router that has already failed.
+	grace := time.NewTimer(transportExitGrace)
+	defer grace.Stop()
+	select {
+	case <-r.linesDone:
+	case <-r.closed:
+		return
+	case <-grace.C:
+		trace.Printf("router", "observeDone: Lines did not close within %s of Done", transportExitGrace)
+	}
 	if err == nil {
 		err = ErrTransportClosed
 	}
@@ -223,7 +252,20 @@ func (r *router) readLoop() {
 	for line := range lines {
 		r.handleLine(strings.TrimRight(line, "\r\n"))
 	}
-	r.failAll(ErrTransportClosed)
+	close(r.linesDone)
+	// stdout is closed, so tmux is exiting. Its exit error follows on Done and
+	// carries whatever it wrote to stderr — the text awaitHandshake classifies
+	// — so observeDone fails the router with it. Failing here with a generic
+	// closure would race that and usually win, since the real transport closes
+	// Lines before it signals Done, and the text would be lost.
+	grace := time.NewTimer(transportExitGrace)
+	defer grace.Stop()
+	select {
+	case <-r.closed:
+	case <-grace.C:
+		trace.Printf("router", "readLoop: Done did not follow Lines closing within %s", transportExitGrace)
+		r.failAll(ErrTransportClosed)
+	}
 }
 
 func (r *router) handleLine(line string) {
@@ -490,6 +532,7 @@ func (r *router) finishCommand(number, timeStr, flags string, cmdErr error, deta
 		case initialCommandLabel:
 			isInitial = true
 			r.initialDone = true
+			r.initialErr = cmdErr
 		case unsolicitedCommandLabel:
 			isUnsolicited = true
 		}
@@ -815,6 +858,14 @@ func (r *router) isClosed() bool {
 	default:
 		return false
 	}
+}
+
+// initialFailure returns the error the implicit attach-session block ended
+// with, or nil if it succeeded or has not settled yet.
+func (r *router) initialFailure() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.initialErr
 }
 
 // failure returns the error the router stopped with, or nil while running.

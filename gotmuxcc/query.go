@@ -256,7 +256,7 @@ func (q *query) runExec() (*queryOutput, error) {
 		return nil, errors.New("gotmuxcc: query has no command")
 	}
 	args := q.argv()
-	out, err := tmuxExecCommand(q.tmux.socketPath, args)
+	out, err := tmuxExecCommand(q.tmux.dial.tmuxBinary, q.tmux.dial.env, q.tmux.socketPath, args)
 	if err != nil {
 		return nil, err
 	}

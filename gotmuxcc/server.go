@@ -17,20 +17,13 @@ func (q *query) serverVars() *query {
 
 func (q queryResult) toServer(t *Tmux) *Server {
 	pid, _ := strconv.Atoi(q.get(varPid))
-	socketPath := q.get(varSocketPath)
-	socket, _ := newSocket(socketPath)
-	startTime := q.get(varStartTime)
-	uid := q.get(varUid)
-	user := q.get(varUser)
-	version := q.get(varVersion)
-
 	return &Server{
 		Pid:       int32(pid),
-		Socket:    socket,
-		StartTime: startTime,
-		Uid:       uid,
-		User:      user,
-		Version:   version,
+		Socket:    newSocket(q.get(varSocketPath)),
+		StartTime: q.get(varStartTime),
+		Uid:       q.get(varUid),
+		User:      q.get(varUser),
+		Version:   q.get(varVersion),
 		tmux:      t,
 	}
 }

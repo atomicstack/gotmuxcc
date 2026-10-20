@@ -38,7 +38,7 @@ The Makefile pins `GOCACHE` and `GOMODCACHE` to local directories (`.gocache/`, 
 
 3. **Router** (`gotmuxcc/router.go`) — Concurrency-safe command dispatcher. Tracks pending/inflight commands, parses `%begin/%end/%error` control-mode frames, correlates responses, and surfaces async `%`-prefixed events. Runs a read loop goroutine and a transport-done observer.
 
-4. **Control Bridge** (`gotmuxcc/control_bridge.go`) — Wires the `controlTransport` interface to the concrete `internal/control.Transport`. Discovers an existing session to attach to on startup.
+4. **Control Bridge** (`gotmuxcc/control_bridge.go`) — Wires the `controlTransport` interface to the concrete `internal/control.Transport`. Opens the connection with `tmux -C -N attach-session`: there is no discovery step, and `-N` means the client can never start a server.
 
 5. **Control Transport** (`internal/control/transport.go`) — Launches `tmux -C` as a subprocess, manages stdin/stdout/stderr pipes, and exposes a line-oriented channel interface (`Send`, `Lines`, `Done`, `Close`).
 

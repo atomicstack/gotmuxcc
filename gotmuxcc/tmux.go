@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -13,9 +14,14 @@ import (
 type controlTransport interface {
 	// Send writes a command line to the tmux control-mode connection.
 	Send(cmd string) error
-	// Lines streams raw lines received from tmux stdout in control mode.
+	// Lines streams raw lines received from tmux stdout in control mode. It
+	// is closed once stdout reaches EOF, which follows the process exiting.
 	Lines() <-chan string
-	// Done signals the transport has terminated and returns the exit error, if any.
+	// Done signals the transport has terminated and returns the exit error,
+	// if any; the error carries whatever tmux wrote to stderr. It may fire
+	// before Lines has closed — stderr reaches EOF independently of stdout —
+	// so a reader must keep consuming Lines after Done and treat the lines
+	// it still yields as valid output written before the exit.
 	Done() <-chan error
 	// Close terminates the transport and underlying tmux process.
 	// It must unblock any concurrent Send call without waiting for that call.
@@ -34,6 +40,8 @@ type constructorConfig struct {
 	ctx              context.Context
 	dialer           Dialer
 	handshakeTimeout time.Duration
+	tmuxBinary       string
+	env              []string
 }
 
 // DefaultHandshakeTimeout bounds how long a constructor waits for tmux to
@@ -79,6 +87,24 @@ func WithDialer(d Dialer) ConstructorOption {
 	}
 }
 
+// WithTmuxBinary sets the tmux executable the client runs, both for the
+// control-mode connection and for the one-shot new-session that starts a
+// server. The default is "tmux" on PATH.
+func WithTmuxBinary(path string) ConstructorOption {
+	return func(cfg *constructorConfig) {
+		cfg.tmuxBinary = strings.TrimSpace(path)
+	}
+}
+
+// WithEnv sets the environment of every tmux process the client starts, in
+// the form os.Environ returns. Nil or empty, the default, inherits this
+// process's environment.
+func WithEnv(env []string) ConstructorOption {
+	return func(cfg *constructorConfig) {
+		cfg.env = append([]string(nil), env...)
+	}
+}
+
 // NewTmux initializes a Tmux client bound to the provided socket path.
 // It mirrors the original gotmux constructor signature for compatibility.
 func NewTmux(socketPath string) (*Tmux, error) {
@@ -101,45 +127,33 @@ func NewTmuxContext(ctx context.Context, socketPath string, opts ...ConstructorO
 
 // NewTmuxWithOptions creates a Tmux client with custom constructor options.
 //
-// If a tmux server with at least one session is running on the socket, it
-// opens the control-mode connection and blocks until the initial handshake
-// completes so that subsequent commands are not affected by the startup
-// %begin/%end pair. If there is no server (or it has no sessions) the client
-// is returned without a connection: nothing is spawned, read-only queries
-// report nothing, other commands wrap ErrNoServer, and NewSession starts the
-// server. Once a session exists the connection is opened on the next command.
+// It runs `tmux -C -N attach-session`, which attaches the control client to
+// the most recently used session and, because of -N, can never start a
+// server, then blocks until the initial handshake completes so that
+// subsequent commands are not affected by the startup %begin/%end pair. If
+// tmux reports that there is no server, or a server with no sessions, the
+// client is returned without a connection: nothing else is spawned, read-only
+// queries report nothing, other commands wrap ErrNoServer, and NewSession
+// starts the server. Once a session exists the connection is opened on the
+// next command.
 func NewTmuxWithOptions(socketPath string, opts ...ConstructorOption) (*Tmux, error) {
 	cfg := constructorConfig{
 		ctx:              context.Background(),
-		dialer:           defaultDialer{},
 		handshakeTimeout: DefaultHandshakeTimeout,
 	}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
 	if cfg.dialer == nil {
-		return nil, errors.New("gotmuxcc: no transport dialer configured")
+		cfg.dialer = defaultDialer{binary: cfg.tmuxBinary, env: cfg.env}
 	}
 	t := &Tmux{
+		Socket:     newSocket(socketPath),
 		socketPath: socketPath,
 		dial:       cfg,
 	}
-	if _, err := t.liveRouter(cfg.ctx); err != nil {
-		if !errors.Is(err, ErrNoServer) {
-			return nil, err
-		}
-		if socketPath != "" {
-			t.Socket = &Socket{Path: socketPath}
-		}
-		return t, nil
-	}
-	if socketPath != "" {
-		socket, sockErr := newSocket(socketPath)
-		if sockErr != nil {
-			_ = t.Close()
-			return nil, sockErr
-		}
-		t.Socket = socket
+	if _, err := t.liveRouter(cfg.ctx); err != nil && !errors.Is(err, ErrNoServer) {
+		return nil, err
 	}
 	return t, nil
 }
@@ -271,11 +285,12 @@ func (t *Tmux) isClosed() bool {
 
 // dialAndHandshake dials the socket and waits for the control-mode handshake,
 // without holding t.mu. It returns ErrNoServer (via errors.Is) when there is
-// nothing to attach to. If tmux ends the connection before the handshake —
-// the server vanished between discovery and attach-session — it dials once
-// more so the outcome reflects the server's current state rather than a dead
-// transport; on success the returned router is non-nil and ready, on failure
-// it is nil and already closed.
+// nothing to attach to; see awaitHandshake for how tmux reports that. If tmux
+// ends the connection before the handshake for any other reason — the server
+// exited between the connect and the attach reply — it dials once more so the
+// outcome reflects the server's current state rather than a dead transport;
+// on success the returned router is non-nil and ready, on failure it is nil
+// and already closed.
 func (t *Tmux) dialAndHandshake(ctx context.Context) (controlTransport, *router, error) {
 	for attempt := 0; ; attempt++ {
 		transport, err := t.dial.dialer.Dial(t.dial.ctx, t.socketPath)
@@ -295,8 +310,9 @@ func (t *Tmux) dialAndHandshake(ctx context.Context) (controlTransport, *router,
 	}
 }
 
-// awaitHandshake waits for the initial %begin/%end from the attach-session to
-// be consumed so that the first user command isn't mismatched.
+// awaitHandshake waits for the implicit attach-session block to settle so the
+// first user command is not mismatched, and turns a failed handshake into the
+// right error.
 //
 // A tmux that neither completes the handshake nor closes the transport would
 // otherwise block here forever, which matters most for NewTmux and
@@ -312,12 +328,7 @@ func (t *Tmux) awaitHandshake(ctx context.Context, r *router) error {
 
 	select {
 	case <-r.ready:
-		if r.isClosed() {
-			return fmt.Errorf("%w: %v", errHandshakeClosed, r.failure())
-		}
-		return nil
 	case <-r.closed:
-		return fmt.Errorf("%w: %v", errHandshakeClosed, r.failure())
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-t.dial.ctx.Done():
@@ -325,6 +336,45 @@ func (t *Tmux) awaitHandshake(ctx context.Context, r *router) error {
 	case <-timeout:
 		return fmt.Errorf("gotmuxcc: timed out after %s waiting for the tmux control-mode handshake", t.dial.handshakeTimeout)
 	}
+
+	// The attach's own verdict comes first, whichever channel fired: a
+	// server with no sessions fails the initial attach-session and then
+	// exits, so ready and closed may both be set by now.
+	if err := r.initialFailure(); err != nil {
+		if noServerHandshake(err) {
+			return fmt.Errorf("%w: %v", ErrNoServer, err)
+		}
+		return fmt.Errorf("gotmuxcc: attach-session failed: %w", err)
+	}
+	if r.isClosed() {
+		err := r.failure()
+		if noServerHandshake(err) {
+			return fmt.Errorf("%w: %v", ErrNoServer, err)
+		}
+		return fmt.Errorf("%w: %v", errHandshakeClosed, err)
+	}
+	return nil
+}
+
+// noServerHandshake reports whether a failed handshake means there was nothing
+// to attach to, as opposed to tmux misbehaving. A client started with -N never
+// starts a server: it prints "no server running on <socket>" when the connect
+// is refused and "error connecting to <socket> (<reason>)" for any other
+// connect failure (client.c), then exits; a running server with no sessions
+// answers attach-session with "no sessions" (cmd-attach-session.c) inside the
+// handshake block. Every connect failure counts as no server, as it did when
+// discovery ran list-sessions and treated its exit status 1 the same way.
+func noServerHandshake(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	for _, text := range []string{"no server running on", "error connecting to", "no sessions"} {
+		if strings.Contains(msg, text) {
+			return true
+		}
+	}
+	return false
 }
 
 // Close shuts down the underlying control-mode transport and kills the tmux -C
@@ -405,8 +455,11 @@ func (t *Tmux) query() *query {
 }
 
 // defaultDialer implements Dialer using the control-mode transport.
-type defaultDialer struct{}
+type defaultDialer struct {
+	binary string
+	env    []string
+}
 
 func (d defaultDialer) Dial(ctx context.Context, socketPath string) (controlTransport, error) {
-	return newControlTransport(ctx, socketPath)
+	return newControlTransport(ctx, d.binary, d.env, socketPath)
 }

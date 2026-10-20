@@ -56,7 +56,13 @@ func New(ctx context.Context, cfg Config) (*Transport, error) {
 		bin = "tmux"
 	}
 
-	args := []string{"-C"}
+	// -N (CLIENT_NOSTARTSERVER, tmux 3.2+) makes it impossible for this
+	// client to start a server. attach-session carries CMD_STARTSERVER, so
+	// without it a client that found no server would start one, source the
+	// user's configuration, fail with "no sessions" and leave the new
+	// server to exit on its own. gotmuxcc never starts a server: when there
+	// is none, tmux now says so on stderr and exits, and that is the signal.
+	args := []string{"-C", "-N"}
 	if cfg.SocketPath != "" {
 		args = append(args, "-S", cfg.SocketPath)
 	}

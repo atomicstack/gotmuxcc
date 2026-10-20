@@ -188,7 +188,7 @@ func TestListAllPanesReassemblesValueContainingNewline(t *testing.T) {
 // middle; dropping it changes the value's length and the record no longer
 // decodes.
 func TestNewSessionExecPathKeepsEmptyLinesInsideRecord(t *testing.T) {
-	stubTmuxExec(t, func(_ string, args []string) ([]byte, error) {
+	stubTmuxExec(t, func(_ string, _ []string, _ string, args []string) ([]byte, error) {
 		for i, arg := range args {
 			if arg == "-F" && i+1 < len(args) {
 				values := map[string]string{"session_id": "$7", "session_name": "odd", "session_path": "/tmp/a\n\nb"}

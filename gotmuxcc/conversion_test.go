@@ -158,10 +158,6 @@ func TestPaneConversion(t *testing.T) {
 }
 
 func TestServerConversion(t *testing.T) {
-	original := tmuxListClients
-	tmuxListClients = func(path string) ([]byte, error) { return []byte(""), nil }
-	defer func() { tmuxListClients = original }()
-
 	qr := queryResult{
 		varPid:        "10",
 		varSocketPath: "/tmp/tmux.sock",

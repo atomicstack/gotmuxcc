@@ -148,29 +148,40 @@ func TestRouterSendFailureClosesConnection(t *testing.T) {
 	}
 }
 
+// TestRouterDrainsOutputAfterTransportDone covers stderr reporting termination
+// before the transport's stdout producer finishes. That producer still needs
+// a reader so it can close and reap; the lines it still holds must be handled
+// rather than discarded by a router that has already failed, because the
+// handshake's verdict may be among them; and the router must end up failed
+// with the error Done carried, since that is the text the handshake
+// classifies.
 func TestRouterDrainsOutputAfterTransportDone(t *testing.T) {
 	tr := newSilentTransport()
 	r := newRouterWithInit(tr, false)
-	release := make(chan struct{})
+	t.Cleanup(func() { _ = r.close() })
+	exitErr := errors.New("stderr failure")
+	tr.done <- exitErr
+
 	drained := make(chan struct{})
-	t.Cleanup(func() { close(release); <-drained; _ = r.close() })
-	// stderr may report termination before the transport's stdout producer
-	// finishes. that producer still needs a reader so it can close and reap.
-	tr.done <- errors.New("stderr failure")
 	go func() {
 		defer close(drained)
-		<-r.closed
 		for range 400 {
-			select {
-			case tr.lines <- "remaining stdout":
-			case <-release:
-				return
-			}
+			tr.lines <- "remaining stdout"
 		}
+		// stdout reaches EOF once the process has gone; the producer closes.
+		_ = tr.Close()
 	}()
 	select {
 	case <-drained:
 	case <-time.After(time.Second):
 		t.Fatal("terminal router stopped draining stdout")
+	}
+	select {
+	case <-r.closed:
+	case <-time.After(time.Second):
+		t.Fatal("router did not fail once stdout closed")
+	}
+	if err := r.failure(); !errors.Is(err, exitErr) {
+		t.Fatalf("expected the router to fail with the error Done carried, got %v", err)
 	}
 }
