@@ -10,6 +10,45 @@ There is a `context/` directory containing project-specific context files (todo.
 
 The tmux source code is available at `/Users/matt/git_tree/tmux` for reference when working on control-mode protocol details.
 
+## Releasing
+
+Every new version of gotmuxcc released to GitHub must be pulled in by its
+consumers. The primary (and currently only) consumer is
+[tmux-popup-control](https://github.com/atomicstack/tmux-popup-control) — I own
+both projects, so there's no coordination needed beyond bumping the dependency
+there.
+
+**Whenever you cut/tag/release a new version** (e.g. `git tag vX.Y.Z && git push
+--tags`, or otherwise publishing a version consumers resolve via `go get`),
+print a coloured reminder to the terminal so it doesn't get missed, e.g.:
+
+```bash
+printf '\033[1;33m⚠  reminder: bump gotmuxcc in tmux-popup-control — run `make update-gotmuxcc` there\033[0m\n'
+```
+
+tmux-popup-control has a `make update-gotmuxcc` target for the bump; use that
+rather than invoking `go get` / `go mod tidy` directly. Keep the reminder text
+lowercase.
+
+**Whenever a new tag is pushed, always cut a matching GitHub release for it** —
+a tag alone is not enough. Consumers resolve versions via `go get`, but a
+tag-only version has no human-readable changelog, so every `vX.Y.Z` tag must
+have a corresponding `gh release` published. Do not leave tags without a
+release; if you notice tags that are ahead of the latest release, back-fill
+releases for them.
+
+Each release body must contain a summary of the improvements and fixes in that
+version. Derive it from the tag message and the commits in the range
+`vPREV..vX.Y.Z` (`git log --no-merges vPREV..vX.Y.Z`). Follow the existing
+release notes style: a short title line describing the theme, grouped
+sections (e.g. fixes / tests / caveats), reference the relevant commit hashes,
+and end with the `go get github.com/atomicstack/gotmuxcc@vX.Y.Z` upgrade
+snippet. Keep the prose lowercase per the general rules. Do **not** hard-wrap
+the release-notes prose — GitHub renders it as markdown, so each paragraph and
+list item must be a single unbroken line; hard wraps cause the text to wrap
+early on GitHub. Create the release with `gh release create vX.Y.Z --title
+vX.Y.Z --notes-file <file>`.
+
 ## Build & Test Commands
 
 ```bash
