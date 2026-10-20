@@ -31,7 +31,7 @@ func TestCloseConcurrentWithRunCommand(t *testing.T) {
 			// The abandoned poller resuming: it does not know Close() is running.
 			for j := 0; j < 20; j++ {
 				if _, err := tmux.runCommand("list-sessions"); err != nil &&
-					!errors.Is(err, errRouterClosed) && !errors.Is(err, ErrTransportClosed) {
+					!errors.Is(err, ErrClosed) && !errors.Is(err, ErrTransportClosed) {
 					// Any other error is fine; we only care that this never
 					// races or panics.
 					continue

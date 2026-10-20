@@ -2,9 +2,7 @@ package gotmuxcc
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"strings"
 )
 
 func (q *query) windowVars() *query {
@@ -268,64 +266,12 @@ func (w *Window) ListActiveClients() ([]*Client, error) {
 
 // ListAllWindows lists window links across sessions. A window linked into
 // multiple sessions appears once per session/index, with link-specific fields.
-// Successful aggregate output, including an empty result, is returned directly.
-// On command failure, it scans sessions, skipping resources that disappear;
-// if recovery yields no windows, the original aggregate error is returned.
 func (t *Tmux) ListAllWindows() ([]*Window, error) {
 	return t.ListAllWindowsContext(context.Background())
 }
 
-// ListAllWindowsContext is ListAllWindows with cancellation. The context covers
-// every command in the fallback chain, not just the first.
+// ListAllWindowsContext is ListAllWindows with cancellation.
 func (t *Tmux) ListAllWindowsContext(ctx context.Context) ([]*Window, error) {
-	windows, directErr := t.listAllWindowsDirect(ctx)
-	if directErr == nil {
-		return windows, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	type windowLink struct {
-		session string
-		index   int
-		id      string
-	}
-	windowMap := make(map[windowLink]struct{})
-
-	sessions, err := t.ListSessionsContext(ctx)
-	if err == nil {
-		for _, session := range sessions {
-			ws, serr := session.listWindowsContext(ctx)
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			if serr != nil {
-				continue
-			}
-			for _, w := range ws {
-				if strings.TrimSpace(w.Session) == "" {
-					w.Session = session.Name
-				}
-				key := windowLink{session: w.Session, index: w.Index, id: w.Id}
-				if _, ok := windowMap[key]; ok {
-					continue
-				}
-				windowMap[key] = struct{}{}
-				windows = append(windows, w)
-			}
-		}
-	}
-
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if len(windows) == 0 {
-		return nil, directErr
-	}
-	return windows, nil
-}
-
-func (t *Tmux) listAllWindowsDirect(ctx context.Context) ([]*Window, error) {
 	q := t.query().
 		cmd("list-windows").
 		fargs("-a").
@@ -337,57 +283,13 @@ func (t *Tmux) listAllWindowsDirect(ctx context.Context) ([]*Window, error) {
 	return windows, nil
 }
 
-// ListAllPanes lists all panes across sessions, preserving aggregate rows.
-// Successful aggregate output, including an empty result, is returned directly.
-// On command failure, it scans windows and deduplicates panes by id, skipping
-// resources that disappear. If recovery yields no panes, it returns the
-// original aggregate error.
+// ListAllPanes lists all panes across sessions, one row per pane link.
 func (t *Tmux) ListAllPanes() ([]*Pane, error) {
 	return t.ListAllPanesContext(context.Background())
 }
 
-// ListAllPanesContext is ListAllPanes with cancellation. The context covers
-// every command in the fallback chain, not just the first.
+// ListAllPanesContext is ListAllPanes with cancellation.
 func (t *Tmux) ListAllPanesContext(ctx context.Context) ([]*Pane, error) {
-	panes, directErr := t.listAllPanesDirect(ctx)
-	if directErr == nil {
-		return panes, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	paneMap := make(map[string]*Pane)
-
-	windows, err := t.ListAllWindowsContext(ctx)
-	if err == nil {
-		for _, window := range windows {
-			ps, serr := window.listPanesContext(ctx)
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			if serr != nil {
-				continue
-			}
-			for _, p := range ps {
-				if _, ok := paneMap[p.Id]; ok {
-					continue
-				}
-				paneMap[p.Id] = p
-				panes = append(panes, p)
-			}
-		}
-	}
-
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if len(panes) == 0 {
-		return nil, directErr
-	}
-	return panes, nil
-}
-
-func (t *Tmux) listAllPanesDirect(ctx context.Context) ([]*Pane, error) {
 	q := t.query().
 		cmd("list-panes").
 		fargs("-a").
@@ -437,42 +339,9 @@ func (s *Session) ListWindows() ([]*Window, error) {
 }
 
 func (s *Session) listWindowsContext(ctx context.Context) ([]*Window, error) {
-	targets := []string{}
-	if id := strings.TrimSpace(s.Id); id != "" {
-		targets = append(targets, id)
-	}
-	if name := strings.TrimSpace(s.Name); name != "" && name != strings.TrimSpace(s.Id) {
-		targets = append(targets, name)
-	}
-
-	var lastErr error
-	for _, target := range targets {
-		windows, err := s.listWindowsWithTarget(ctx, target)
-		if err == nil {
-			return windows, nil
-		}
-		lastErr = err
-		var cmdErr *commandError
-		if errors.As(err, &cmdErr) {
-			continue
-		}
-		return nil, err
-	}
-
-	if lastErr != nil {
-		var cmdErr *commandError
-		if errors.As(lastErr, &cmdErr) {
-			return []*Window{}, nil
-		}
-		return nil, lastErr
-	}
-	return []*Window{}, nil
-}
-
-func (s *Session) listWindowsWithTarget(ctx context.Context, target string) ([]*Window, error) {
 	q := s.tmux.query().
 		cmd("list-windows").
-		fargs("-t", target).
+		fargs("-t", s.target()).
 		windowVars()
 	windows, err := listAs(ctx, q, queryResult.toWindow)
 	if err != nil {

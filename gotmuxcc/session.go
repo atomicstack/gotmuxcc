@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 )
 
@@ -247,22 +249,31 @@ func (s *Session) ListClients() ([]*Client, error) {
 
 // AttachSessionOptions customise attachment (defined in types.go).
 
-// AttachSession attaches the control client to this session.
+// AttachSession attaches this process's terminal to the session, as gotmux
+// does: it runs `tmux attach-session` with stdin, stdout and stderr wired to
+// the terminal — or to op.Output and op.Error when set — and blocks until that
+// client detaches. The control connection is not involved; its own session is
+// not what the caller is asking to attach. Inside a tmux pane tmux itself
+// refuses to nest unless TMUX is unset.
 func (s *Session) AttachSession(op *AttachSessionOptions) error {
-	q := s.tmux.query().
-		cmd("attach-session").
-		fargs("-t", s.target())
-
+	args := []string{"attach-session", "-t", s.target()}
+	var stdout, stderr io.Writer = os.Stdout, os.Stderr
 	if op != nil {
 		if op.DetachClients {
-			q.fargs("-d")
+			args = append(args, "-d")
 		}
 		if op.WorkingDir != "" {
-			q.fargs("-c", op.WorkingDir)
+			args = append(args, "-c", op.WorkingDir)
+		}
+		if op.Output != nil {
+			stdout = op.Output
+		}
+		if op.Error != nil {
+			stderr = op.Error
 		}
 	}
-
-	if _, err := q.run(); err != nil {
+	t := s.tmux
+	if err := tmuxRunInteractive(t.dial.tmuxBinary, t.dial.env, t.socketPath, args, os.Stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("failed to attach session: %w", err)
 	}
 	return nil

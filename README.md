@@ -96,6 +96,14 @@ tmux, err := gotmuxcc.NewTmuxWithOptions("",
 
 A client never starts a tmux server: the control client runs with `-N`, which makes that impossible. If nothing is running on the socket, the constructor still succeeds and returns a client with no connection: `ListSessions` reports no sessions, `HasSession` is false, and other commands return an error wrapping `gotmuxcc.ErrNoServer`. `NewSession` starts the server the way plain tmux would, and the control-mode connection is opened on the next command. The connection is also reopened transparently if tmux exits (for example when its last session is killed) and a session is created again later.
 
+## Errors
+
+A command tmux rejects returns a `*gotmuxcc.CommandError` carrying tmux's
+message (`errors.As`); a client that has been closed returns
+`gotmuxcc.ErrClosed`; a socket with no server returns `gotmuxcc.ErrNoServer`
+(`errors.Is`). Transport failures are none of these. `Session.AttachSession`
+runs `tmux attach-session` on the calling process's terminal, as gotmux does.
+
 ## Notifications
 
 ```go

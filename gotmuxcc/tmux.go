@@ -232,14 +232,14 @@ func (t *Tmux) liveRouter(ctx context.Context) (*router, error) {
 		t.mu.RUnlock()
 
 		if closed {
-			return nil, errRouterClosed
+			return nil, ErrClosed
 		}
 		if r != nil && !r.isClosed() {
 			return r, nil
 		}
 		if !lazy {
 			if r == nil {
-				return nil, errRouterClosed
+				return nil, ErrClosed
 			}
 			return r, nil
 		}
@@ -255,7 +255,7 @@ func (t *Tmux) liveRouter(ctx context.Context) (*router, error) {
 		t.mu.Lock()
 		if t.closed {
 			t.mu.Unlock()
-			return nil, errRouterClosed
+			return nil, ErrClosed
 		}
 		if t.router != nil && !t.router.isClosed() {
 			r := t.router
@@ -285,7 +285,7 @@ func (t *Tmux) liveRouter(ctx context.Context) (*router, error) {
 		t.connecting, t.connectCancel = nil, nil
 		if t.closed {
 			if err == nil {
-				err = errRouterClosed
+				err = ErrClosed
 			}
 		} else if err == nil {
 			t.transport, t.router = transport, r
@@ -298,7 +298,7 @@ func (t *Tmux) liveRouter(ctx context.Context) (*router, error) {
 				_ = r.close()
 			}
 			if t.isClosed() {
-				return nil, errRouterClosed
+				return nil, ErrClosed
 			}
 			return nil, err
 		}
@@ -427,7 +427,7 @@ func noServerHandshake(err error) bool {
 // Closing does not clear transport or router. Clearing them would race with
 // any command still running, and it is unnecessary: router.close fails every
 // pending and in-flight request via failAll, so subsequent commands return
-// errRouterClosed on their own.
+// ErrClosed on their own.
 func (t *Tmux) Close() error {
 	if t == nil {
 		return nil
@@ -469,7 +469,7 @@ func (t *Tmux) runCommand(command string) (commandResult, error) {
 
 func (t *Tmux) runCommandContext(ctx context.Context, command string) (commandResult, error) {
 	if t == nil {
-		return commandResult{}, errRouterClosed
+		return commandResult{}, ErrClosed
 	}
 	r, err := t.liveRouter(ctx)
 	if err != nil {

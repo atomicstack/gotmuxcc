@@ -110,7 +110,7 @@ func TestRouterCloseInterruptsBlockedSend(t *testing.T) {
 	closed := make(chan error, 1)
 	go func() { closed <- tmux.Close() }()
 	awaitCommandError(t, closed, nil)
-	awaitCommandError(t, result, errRouterClosed)
+	awaitCommandError(t, result, ErrClosed)
 }
 
 // an error from Send can follow a partial write, so no later command may be sent.

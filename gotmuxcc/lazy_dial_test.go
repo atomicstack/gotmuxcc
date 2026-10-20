@@ -3,6 +3,7 @@ package gotmuxcc
 import (
 	"context"
 	"errors"
+	"io"
 	"regexp"
 	"strconv"
 	"sync"
@@ -353,4 +354,11 @@ func TestCloseInterruptsSlowReconnect(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatalf("Close did not tear down the transport dialed by the reconnect")
 	}
+}
+
+func stubTmuxInteractive(t *testing.T, fn func(binary string, env []string, socketPath string, args []string, stdin io.Reader, stdout, stderr io.Writer) error) {
+	t.Helper()
+	original := tmuxRunInteractive
+	tmuxRunInteractive = fn
+	t.Cleanup(func() { tmuxRunInteractive = original })
 }

@@ -12,7 +12,10 @@ import (
 )
 
 var (
-	errRouterClosed    = errors.New("gotmuxcc: router closed")
+	// ErrClosed reports that the client has been closed. Commands issued after
+	// Close, and commands still in flight when Close ran, return it; use
+	// errors.Is to test for it.
+	ErrClosed          = errors.New("gotmuxcc: client closed")
 	errEmptyCommand    = errors.New("gotmuxcc: empty command")
 	errUnexpectedBegin = errors.New("gotmuxcc: unexpected %begin without pending request")
 	errUnexpectedEnd   = errors.New("gotmuxcc: unexpected %end without matching request")
@@ -123,13 +126,17 @@ type commandResult struct {
 	Lines   []string
 }
 
-type commandError struct {
+// CommandError is returned when tmux rejects a command. Message is the text
+// tmux printed (the body of its %error block), Command the line that was sent
+// and Output every line tmux printed before rejecting it. Test for it with
+// errors.As; transport and client failures are never CommandErrors.
+type CommandError struct {
 	Command string
 	Message string
-	Result  commandResult
+	Output  []string
 }
 
-func (e *commandError) Error() string {
+func (e *CommandError) Error() string {
 	return fmt.Sprintf("tmux error for %q: %s", e.Command, e.Message)
 }
 
@@ -583,10 +590,10 @@ func (r *router) finishCommand(number, timeStr, flags string, cmdErr error, deta
 			msg = cmdErr.Error()
 		}
 		trace.Printf("router", "error <- #%s time=%s flags=%s command=%s msg=%s %s", number, timeStr, flags, commandDisplay, trace.FormatControlLine(msg), summary)
-		state.request.fail(&commandError{
+		state.request.fail(&CommandError{
 			Command: state.request.command,
 			Message: cmdErr.Error(),
-			Result:  result,
+			Output:  result.Lines,
 		})
 		return
 	}
@@ -772,7 +779,7 @@ func (r *router) fireAndForget(cmd string) {
 
 func (r *router) close() error {
 	r.startWriter()
-	r.failAll(errRouterClosed)
+	r.failAll(ErrClosed)
 	var err error
 	if r.transport != nil {
 		err = r.transport.Close()

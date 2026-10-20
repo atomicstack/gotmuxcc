@@ -1,6 +1,7 @@
 package gotmuxcc
 
 import (
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -109,6 +110,7 @@ func TestSessionLifecycleCommands(t *testing.T) {
 }
 
 func TestSessionAttachDetachHelpers(t *testing.T) {
+	stubTmuxInteractive(t, func(string, []string, string, []string, io.Reader, io.Writer, io.Writer) error { return nil })
 	tr := newSimpleTransport()
 	tmux := &Tmux{transport: tr}
 	tmux.router = newRouterWithInit(tr, false)
@@ -146,7 +148,6 @@ func TestSessionAttachDetachHelpers(t *testing.T) {
 	defer tr.sendMu.Unlock()
 	joined := strings.Join(tr.sent, "\n")
 	for _, want := range []string{
-		"attach-session -t $1",
 		"detach-client -s $1",
 		"kill-session -t $1",
 		"rename-session -t $1 new",
@@ -158,6 +159,7 @@ func TestSessionAttachDetachHelpers(t *testing.T) {
 }
 
 func TestSessionHelpersFallbackToNameWhenIdMissing(t *testing.T) {
+	stubTmuxInteractive(t, func(string, []string, string, []string, io.Reader, io.Writer, io.Writer) error { return nil })
 	tr := newSimpleTransport()
 	tmux := &Tmux{transport: tr}
 	tmux.router = newRouterWithInit(tr, false)
@@ -186,7 +188,6 @@ func TestSessionHelpersFallbackToNameWhenIdMissing(t *testing.T) {
 	defer tr.sendMu.Unlock()
 	joined := strings.Join(tr.sent, "\n")
 	for _, want := range []string{
-		"attach-session -t sess",
 		"detach-client -s sess",
 		"kill-session -t sess",
 	} {

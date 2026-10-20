@@ -94,9 +94,9 @@ func TestRouterRunCommandError(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected error from runCommand")
 	}
-	cmdErr, ok := err.(*commandError)
+	cmdErr, ok := err.(*CommandError)
 	if !ok {
-		t.Fatalf("expected *commandError, got %T", err)
+		t.Fatalf("expected *CommandError, got %T", err)
 	}
 	if cmdErr.Message != "no such session: foo" {
 		t.Fatalf("unexpected error message: %q", cmdErr.Message)

@@ -143,7 +143,7 @@ func TestPollingContextResults(t *testing.T) {
 		{err: displayErr, prefix: "failed to display message:"},
 		{err: flagsErr, prefix: "failed to set control flags:"},
 	} {
-		var cmdErr *commandError
+		var cmdErr *CommandError
 		if !errors.As(test.err, &cmdErr) || !strings.HasPrefix(test.err.Error(), test.prefix) {
 			t.Errorf("unexpected error: %v", test.err)
 		}
