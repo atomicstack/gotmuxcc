@@ -20,11 +20,16 @@ issuing many tmux operations from Go.
   `%begin/%end/%error` frames, and returned to callers without external
   locking. The router automatically absorbs the initial control-mode
   handshake so the first user command is never mismatched.
-- **25 typed notification structs** — every tmux control-mode notification
-  (`%output`, `%layout-change`, `%session-changed`, etc.) is parsed into a
-  concrete Go type via `Event.Notification()`.
+- **Notification stream** — `Notifications()` delivers every tmux
+  control-mode notification (`%window-add`, `%layout-change`,
+  `%session-changed`, …) as a typed value, without ever blocking the
+  connection. The stream outlives reconnects (`DisconnectedNotification`,
+  `ReconnectedNotification`), reports what a slow consumer missed
+  (`OverflowNotification`) and passes unrecognised lines through
+  (`UnknownNotification`).
 - **Subscriptions** — `Subscribe`/`Unsubscribe` wrappers for
-  `refresh-client -B` with helpers for session, window, and pane targets.
+  `refresh-client -B` with helpers for session, window, and pane targets,
+  plus `SubscribeServerTopology` for a server-wide change signal.
 - **Flow control** — pause-after mode, per-pane output control, and arbitrary
   control flag management via `SetControlFlags`.
 - **Client & window sizing** — `SetClientSize`, `SetWindowSize`, and
@@ -90,6 +95,38 @@ tmux, err := gotmuxcc.NewTmuxWithOptions("",
 ```
 
 A client never starts a tmux server: the control client runs with `-N`, which makes that impossible. If nothing is running on the socket, the constructor still succeeds and returns a client with no connection: `ListSessions` reports no sessions, `HasSession` is false, and other commands return an error wrapping `gotmuxcc.ErrNoServer`. `NewSession` starts the server the way plain tmux would, and the control-mode connection is opened on the next command. The connection is also reopened transparently if tmux exits (for example when its last session is killed) and a session is created again later.
+
+## Notifications
+
+```go
+ctx, cancel := context.WithCancel(context.Background())
+defer cancel()
+
+for n := range tmux.NotificationsContext(ctx) {
+    switch n := n.(type) {
+    case *gotmuxcc.WindowAddNotification:
+        fmt.Println("new window", n.WindowID)
+    case *gotmuxcc.OverflowNotification, *gotmuxcc.ReconnectedNotification:
+        // state unknown: refetch whatever the stream was keeping current
+    }
+}
+```
+
+Each call to `Notifications` is an independent subscriber with its own buffer
+(`WithNotificationBuffer`); nothing runs when nobody is listening. While a
+subscriber exists the client redials on its own after tmux exits and announces
+the new connection with a `ReconnectedNotification`.
+
+tmux scopes some of what it sends to the session the control client is
+attached to: `%layout-change` only covers that session's windows, windows in
+other sessions arrive as `%unlinked-window-*`, and every `refresh-client -B`
+subscription is evaluated against that session alone. A pane split or killed
+in another session therefore produces no notification by itself.
+`SubscribeServerTopology` registers a session-level subscription whose format
+loops over every session, window and pane, so one connection still gets a
+change signal for the whole server, at most once a second. The client also
+sets `no-detach-on-destroy` so the connection survives its session being
+destroyed while others exist (`WithNoDetachOnDestroy(false)` opts out).
 
 ## Architecture
 

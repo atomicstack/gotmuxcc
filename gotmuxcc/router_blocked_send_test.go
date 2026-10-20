@@ -22,12 +22,13 @@ func (b *blockedSendTransport) Send(cmd string) error {
 func (b *blockedSendTransport) unblock()     { b.releaseOnce.Do(func() { close(b.release) }) }
 func (b *blockedSendTransport) Close() error { b.unblock(); return b.silentTransport.Close() }
 
-func blockedSendTmux(t *testing.T) (*Tmux, *blockedSendTransport) {
+func blockedSendTmux(t *testing.T) (*Tmux, *blockedSendTransport, <-chan Event) {
 	t.Helper()
 	tr := &blockedSendTransport{silentTransport: newSilentTransport(), release: make(chan struct{})}
-	tmux := &Tmux{transport: tr, router: newRouterWithInit(tr, false)}
+	r, events := newEventRouter(tr, false)
+	tmux := &Tmux{transport: tr, router: r}
 	t.Cleanup(func() { tr.unblock(); _ = tmux.Close() })
-	return tmux, tr
+	return tmux, tr, events
 }
 
 func awaitCommandError(t *testing.T, result <-chan error, want error) {
@@ -43,7 +44,7 @@ func awaitCommandError(t *testing.T, result <-chan error, want error) {
 }
 
 func TestRouterBlockedSendCancellation(t *testing.T) {
-	tmux, tr := blockedSendTmux(t)
+	tmux, tr, events := blockedSendTmux(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	result := make(chan error, 1)
@@ -70,7 +71,7 @@ func TestRouterBlockedSendCancellation(t *testing.T) {
 	}
 	tr.lines <- "%window-add @5"
 	select {
-	case event := <-tmux.router.events:
+	case event := <-events:
 		if event.Name != "window-add" {
 			t.Fatalf("unexpected event: %+v", event)
 		}
@@ -102,7 +103,7 @@ func TestRouterBlockedSendCancellation(t *testing.T) {
 }
 
 func TestRouterCloseInterruptsBlockedSend(t *testing.T) {
-	tmux, tr := blockedSendTmux(t)
+	tmux, tr, _ := blockedSendTmux(t)
 	result := make(chan error, 1)
 	go func() { _, err := tmux.Command("blocked"); result <- err }()
 	awaitSentCommand(t, tr.sentC, "blocked")

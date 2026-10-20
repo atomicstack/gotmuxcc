@@ -8,13 +8,13 @@ import (
 
 func TestHandleExitEmitsEvent(t *testing.T) {
 	ft := newFakeTransport()
-	r := newRouterWithInit(ft, false)
+	r, events := newEventRouter(ft, false)
 	defer r.close()
 
 	ft.lines <- "%exit server exiting"
 
 	select {
-	case evt := <-r.eventsChannel():
+	case evt := <-events:
 		if evt.Name != "exit" {
 			t.Fatalf("expected exit event, got %q", evt.Name)
 		}
@@ -28,13 +28,13 @@ func TestHandleExitEmitsEvent(t *testing.T) {
 
 func TestHandleExitNoReason(t *testing.T) {
 	ft := newFakeTransport()
-	r := newRouterWithInit(ft, false)
+	r, events := newEventRouter(ft, false)
 	defer r.close()
 
 	ft.lines <- "%exit"
 
 	select {
-	case evt := <-r.eventsChannel():
+	case evt := <-events:
 		if evt.Name != "exit" {
 			t.Fatalf("expected exit event, got %q", evt.Name)
 		}

@@ -36,7 +36,7 @@ The Makefile pins `GOCACHE` and `GOMODCACHE` to local directories (`.gocache/`, 
 
 2. **Query Builder** (`gotmuxcc/query.go`) — Fluent builder that assembles tmux commands with format-variable (`#{...}`) substitution; each value is length-prefixed (`#{n:var}:#{var}`, netstring style) so replies decode unambiguously whatever the values contain. Parses multi-field responses back into `queryResult` maps.
 
-3. **Router** (`gotmuxcc/router.go`) — Concurrency-safe command dispatcher. Tracks pending/inflight commands, parses `%begin/%end/%error` control-mode frames, correlates responses, and surfaces async `%`-prefixed events. Runs a read loop goroutine and a transport-done observer.
+3. **Router** (`gotmuxcc/router.go`) — Concurrency-safe command dispatcher. Tracks pending/inflight commands, parses `%begin/%end/%error` control-mode frames, correlates responses, and hands async `%`-prefixed events to a sink. Runs a read loop goroutine and a transport-done observer. The sink is the notification hub in `gotmuxcc/notifications.go`, which fans events out to `Notifications()` subscribers with per-subscriber buffers and overflow accounting; `gotmuxcc/reconnect.go` redials while subscribers exist.
 
 4. **Control Bridge** (`gotmuxcc/control_bridge.go`) — Wires the `controlTransport` interface to the concrete `internal/control.Transport`. Opens the connection with `tmux -C -N attach-session`: there is no discovery step, and `-N` means the client can never start a server.
 

@@ -160,26 +160,28 @@ type router struct {
 	ready      chan struct{}
 	readyOnce  sync.Once
 
-	events       chan Event
-	eventsOnce   sync.Once
-	closed       chan struct{}
-	eventsClosed bool
+	// sink receives every asynchronous event: the notifications tmux sent
+	// outside any command block, plus the router's own diagnostics. It is
+	// called from the read loop, sometimes with mu held, and must not block.
+	sink       func(Event)
+	closedOnce sync.Once
+	closed     chan struct{}
 	// linesDone is closed once readLoop has consumed everything the transport
 	// produced, so observeDone can fail the router with the exit error only
 	// after the last lines tmux wrote before exiting have been handled.
 	linesDone chan struct{}
 }
 
-func newRouter(t controlTransport) *router {
-	return newRouterWithInit(t, true)
+func newRouter(t controlTransport, sink func(Event)) *router {
+	return newRouterWithSink(t, true, sink)
 }
 
-func newRouterWithInit(t controlTransport, expectInitial bool) *router {
+func newRouterWithSink(t controlTransport, expectInitial bool, sink func(Event)) *router {
 	trace.Printf("router", "new router created transport=%T expectInitial=%v", t, expectInitial)
 	r := &router{
 		transport:  t,
+		sink:       sink,
 		inflight:   make(map[string]*commandState),
-		events:     make(chan Event, 64),
 		closed:     make(chan struct{}),
 		ready:      make(chan struct{}),
 		linesDone:  make(chan struct{}),
@@ -612,44 +614,30 @@ func (r *router) removeFromStack(number string) {
 	}
 }
 
+// emitEvent hands evt to the sink unless the router has already failed.
 func (r *router) emitEvent(evt Event) {
 	r.mu.Lock()
-	sent, ok := r.enqueueEvent(evt)
+	failed := r.err != nil
 	r.mu.Unlock()
-	if !ok {
+	if failed {
 		return
 	}
-	r.logEvent(evt, sent)
+	r.deliver(evt)
 }
 
+// emitEventLocked is emitEvent for callers that hold r.mu.
 func (r *router) emitEventLocked(evt Event) {
-	sent, ok := r.enqueueEvent(evt)
-	if !ok {
+	if r.err != nil {
 		return
 	}
-	r.logEvent(evt, sent)
+	r.deliver(evt)
 }
 
-func (r *router) enqueueEvent(evt Event) (sent bool, ok bool) {
-	if r.err != nil || r.eventsClosed {
-		return false, false
+func (r *router) deliver(evt Event) {
+	trace.Printf("router", "event <- %s data=%s", evt.Name, trace.FormatControlLine(evt.Data))
+	if r.sink != nil {
+		r.sink(evt)
 	}
-
-	select {
-	case r.events <- evt:
-		return true, true
-	default:
-		return false, true
-	}
-}
-
-func (r *router) logEvent(evt Event, sent bool) {
-	if sent {
-		trace.Printf("router", "event <- %s data=%s", evt.Name, trace.FormatControlLine(evt.Data))
-		return
-	}
-	trace.Printf("router", "emitEvent dropped name=%s", evt.Name)
-	// Drop event to avoid blocking; router consumers should drain events when needed.
 }
 
 func (r *router) failAll(err error) {
@@ -663,7 +651,6 @@ func (r *router) failAll(err error) {
 		err = ErrTransportClosed
 	}
 	r.err = err
-	r.eventsClosed = true
 
 	pending := r.pending
 	r.pending = nil
@@ -683,10 +670,7 @@ func (r *router) failAll(err error) {
 	}
 
 	r.readyOnce.Do(func() { close(r.ready) })
-	r.eventsOnce.Do(func() {
-		close(r.events)
-		close(r.closed)
-	})
+	r.closedOnce.Do(func() { close(r.closed) })
 }
 
 // startWriter is lazy so a router that never sends commands needs no writer.
@@ -736,12 +720,13 @@ func (r *router) runCommand(cmd string) (commandResult, error) {
 	return r.runCommandContext(context.Background(), cmd)
 }
 
-func (r *router) runCommandContext(ctx context.Context, cmd string) (commandResult, error) {
+// submit queues cmd for the writer and returns the request to wait on.
+func (r *router) submit(ctx context.Context, cmd string) (*commandRequest, error) {
 	if cmd = strings.TrimSpace(cmd); cmd == "" {
-		return commandResult{}, errEmptyCommand
+		return nil, errEmptyCommand
 	}
 	if err := ctx.Err(); err != nil {
-		return commandResult{}, err
+		return nil, err
 	}
 
 	trace.Printf("router", "dispatch -> %s", trace.FormatControlCommand(cmd))
@@ -750,19 +735,39 @@ func (r *router) runCommandContext(ctx context.Context, cmd string) (commandResu
 	r.startWriter()
 	select {
 	case <-ctx.Done():
-		return commandResult{}, ctx.Err()
+		return nil, ctx.Err()
 	case <-r.closed:
 		r.mu.Lock()
 		err := r.err
 		r.mu.Unlock()
-		return commandResult{}, err
+		return nil, err
 	case r.submissions <- commandSubmission{ctx: ctx, request: req}:
+	}
+	return req, nil
+}
+
+func (r *router) runCommandContext(ctx context.Context, cmd string) (commandResult, error) {
+	req, err := r.submit(ctx, cmd)
+	if err != nil {
+		return commandResult{}, err
 	}
 	return req.waitContext(ctx)
 }
 
-func (r *router) eventsChannel() <-chan Event {
-	return r.events
+// fireAndForget sends cmd without making the caller wait for its reply. The
+// reply is still consumed, in the background, so response correlation stays
+// intact; a failure is traced rather than returned.
+func (r *router) fireAndForget(cmd string) {
+	req, err := r.submit(context.Background(), cmd)
+	if err != nil {
+		trace.Printf("router", "fire-and-forget %s not sent: %v", trace.FormatControlCommand(cmd), err)
+		return
+	}
+	go func() {
+		if _, err := req.wait(); err != nil {
+			trace.Printf("router", "fire-and-forget %s failed: %v", trace.FormatControlCommand(cmd), err)
+		}
+	}()
 }
 
 func (r *router) close() error {

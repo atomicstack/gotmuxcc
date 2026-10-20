@@ -1,6 +1,7 @@
 package gotmuxcc
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -23,15 +24,22 @@ type scriptedResponse struct {
 	lines []string
 }
 
+// scriptedTransport answers each command with the next scripted response. A
+// response is delivered by a goroutine so Send never blocks; Close stops those
+// responders and waits for them before closing lines, as closing under a
+// sender would race or panic.
 type scriptedTransport struct {
 	responses []scriptedResponse
 	index     int
 
 	lines chan string
 	done  chan error
+	quit  chan struct{}
 
-	mu   sync.Mutex
-	sent []string
+	mu         sync.Mutex
+	sent       []string
+	closing    bool
+	responders sync.WaitGroup
 
 	closeOnce sync.Once
 }
@@ -41,27 +49,38 @@ func newScriptedTransport(responses []scriptedResponse) *scriptedTransport {
 		responses: responses,
 		lines:     make(chan string, 64),
 		done:      make(chan error, 1),
+		quit:      make(chan struct{}),
 	}
 }
 
 func (s *scriptedTransport) Send(cmd string) error {
 	s.mu.Lock()
 	s.sent = append(s.sent, cmd)
+	if s.closing {
+		s.mu.Unlock()
+		return errors.New("transport closed")
+	}
 	if s.index >= len(s.responses) {
 		s.mu.Unlock()
 		return fmt.Errorf("unexpected command: %s", cmd)
 	}
 	resp := s.responses[s.index]
 	s.index++
-	s.mu.Unlock()
-
 	if resp.match != "" && !strings.Contains(cmd, resp.match) {
+		s.mu.Unlock()
 		return fmt.Errorf("unexpected command %q (expected %q)", cmd, resp.match)
 	}
+	s.responders.Add(1)
+	s.mu.Unlock()
 
 	go func(lines []string) {
+		defer s.responders.Done()
 		for _, line := range lines {
-			s.lines <- line
+			select {
+			case s.lines <- line:
+			case <-s.quit:
+				return
+			}
 		}
 	}(append([]string(nil), resp.lines...))
 
@@ -74,6 +93,11 @@ func (s *scriptedTransport) Done() <-chan error { return s.done }
 
 func (s *scriptedTransport) Close() error {
 	s.closeOnce.Do(func() {
+		s.mu.Lock()
+		s.closing = true
+		s.mu.Unlock()
+		close(s.quit)
+		s.responders.Wait()
 		close(s.lines)
 		close(s.done)
 	})

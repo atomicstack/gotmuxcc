@@ -1,6 +1,7 @@
 package gotmuxcc
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -120,5 +121,77 @@ func TestSubscribePaneTarget(t *testing.T) {
 	err := tmux.Subscribe("title", SubPane("%5"), "#{pane_title}")
 	if err != nil {
 		t.Fatalf("Subscribe returned error: %v", err)
+	}
+}
+
+func TestSubscribeContextBuildsCommand(t *testing.T) {
+	ft := newFakeTransport()
+	r := newRouterWithInit(ft, false)
+	defer r.close()
+
+	tmux := &Tmux{transport: ft, router: r}
+
+	go func() {
+		cmd := <-ft.sendC
+		if !strings.Contains(cmd, "title:%*:") {
+			t.Errorf("expected all-panes subscription, got: %s", cmd)
+		}
+		ft.lines <- "%begin 1 1 1"
+		ft.lines <- "%end 1 1 1"
+	}()
+
+	if err := tmux.SubscribeContext(context.Background(), "title", SubAllPanes, "#{pane_title}"); err != nil {
+		t.Fatalf("SubscribeContext returned error: %v", err)
+	}
+}
+
+func TestUnsubscribeContextBuildsCommand(t *testing.T) {
+	ft := newFakeTransport()
+	r := newRouterWithInit(ft, false)
+	defer r.close()
+
+	tmux := &Tmux{transport: ft, router: r}
+
+	go func() {
+		cmd := <-ft.sendC
+		if cmd != "refresh-client -B title" {
+			t.Errorf("expected %q, got %q", "refresh-client -B title", cmd)
+		}
+		ft.lines <- "%begin 1 1 1"
+		ft.lines <- "%end 1 1 1"
+	}()
+
+	if err := tmux.UnsubscribeContext(context.Background(), "title"); err != nil {
+		t.Fatalf("UnsubscribeContext returned error: %v", err)
+	}
+}
+
+// TestSubscribeServerTopologyIsSessionLevel pins the helper's shape: a
+// session-level subscription (empty target), so tmux evaluates the format once
+// per second against the attached session, whose #{S:...} loop then covers
+// every session on the server.
+func TestSubscribeServerTopologyIsSessionLevel(t *testing.T) {
+	ft := newFakeTransport()
+	r := newRouterWithInit(ft, false)
+	defer r.close()
+
+	tmux := &Tmux{transport: ft, router: r}
+
+	go func() {
+		cmd := <-ft.sendC
+		if !strings.HasPrefix(cmd, "refresh-client -B ") || !strings.Contains(cmd, "topology::"+ServerTopologyFormat) {
+			t.Errorf("expected a session-level subscription carrying ServerTopologyFormat, got: %s", cmd)
+		}
+		ft.lines <- "%begin 1 1 1"
+		ft.lines <- "%end 1 1 1"
+	}()
+
+	if err := tmux.SubscribeServerTopology("topology"); err != nil {
+		t.Fatalf("SubscribeServerTopology returned error: %v", err)
+	}
+	for _, loop := range []string{"#{S:", "#{W:", "#{P:", "#{session_id}", "#{window_id}", "#{pane_id}"} {
+		if !strings.Contains(ServerTopologyFormat, loop) {
+			t.Fatalf("ServerTopologyFormat must loop over sessions, windows and panes by id; missing %q in %q", loop, ServerTopologyFormat)
+		}
 	}
 }

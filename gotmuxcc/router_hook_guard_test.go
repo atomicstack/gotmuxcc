@@ -89,7 +89,7 @@ func TestRouterHookGuardDoesNotDesyncLaterCommands(t *testing.T) {
 // noise, and that the block does not tear anything down.
 func TestRouterHookGuardOutputIsNotOrphaned(t *testing.T) {
 	ft := newFakeTransport()
-	r := newRouterWithInit(ft, false)
+	r, events := newEventRouter(ft, false)
 	defer r.close()
 
 	go func() {
@@ -111,7 +111,7 @@ func TestRouterHookGuardOutputIsNotOrphaned(t *testing.T) {
 	deadline := time.After(200 * time.Millisecond)
 	for {
 		select {
-		case e := <-r.eventsChannel():
+		case e := <-events:
 			switch e.Name {
 			case "orphan-output", "unexpected-begin", "unexpected-end", "unknown-command-output":
 				t.Fatalf("hook guard block produced %s: %q", e.Name, e.Raw)

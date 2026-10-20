@@ -37,11 +37,13 @@ type Dialer interface {
 type ConstructorOption func(*constructorConfig)
 
 type constructorConfig struct {
-	ctx              context.Context
-	dialer           Dialer
-	handshakeTimeout time.Duration
-	tmuxBinary       string
-	env              []string
+	ctx                context.Context
+	dialer             Dialer
+	handshakeTimeout   time.Duration
+	tmuxBinary         string
+	env                []string
+	notificationBuffer int
+	noDetachOnDestroy  bool
 }
 
 // DefaultHandshakeTimeout bounds how long a constructor waits for tmux to
@@ -105,6 +107,21 @@ func WithEnv(env []string) ConstructorOption {
 	}
 }
 
+// WithNoDetachOnDestroy controls whether each connection sets tmux's
+// no-detach-on-destroy client flag, which is on by default. With it, when the
+// session the control client is attached to is destroyed while other sessions
+// exist, tmux moves the client to another session (server-fn.c) instead of
+// ending the connection, so the connection and its subscriptions survive and a
+// %session-changed notification reports the move. Without it the connection
+// ends and, if anyone is subscribed to Notifications, the client redials.
+// Either way the client's current session only affects commands sent
+// without a target, which this library never does.
+func WithNoDetachOnDestroy(enabled bool) ConstructorOption {
+	return func(cfg *constructorConfig) {
+		cfg.noDetachOnDestroy = enabled
+	}
+}
+
 // NewTmux initializes a Tmux client bound to the provided socket path.
 // It mirrors the original gotmux constructor signature for compatibility.
 func NewTmux(socketPath string) (*Tmux, error) {
@@ -138,8 +155,10 @@ func NewTmuxContext(ctx context.Context, socketPath string, opts ...ConstructorO
 // next command.
 func NewTmuxWithOptions(socketPath string, opts ...ConstructorOption) (*Tmux, error) {
 	cfg := constructorConfig{
-		ctx:              context.Background(),
-		handshakeTimeout: DefaultHandshakeTimeout,
+		ctx:                context.Background(),
+		handshakeTimeout:   DefaultHandshakeTimeout,
+		notificationBuffer: DefaultNotificationBuffer,
+		noDetachOnDestroy:  true,
 	}
 	for _, opt := range opts {
 		opt(&cfg)
@@ -151,6 +170,8 @@ func NewTmuxWithOptions(socketPath string, opts ...ConstructorOption) (*Tmux, er
 		Socket:     newSocket(socketPath),
 		socketPath: socketPath,
 		dial:       cfg,
+		hub:        newNotificationHub(cfg.notificationBuffer),
+		done:       make(chan struct{}),
 	}
 	if _, err := t.liveRouter(cfg.ctx); err != nil && !errors.Is(err, ErrNoServer) {
 		return nil, err
@@ -169,6 +190,10 @@ type Tmux struct {
 
 	socketPath string
 	dial       constructorConfig
+	// hub fans asynchronous events out to Notifications subscribers. It
+	// belongs to the client rather than to a router so a stream survives
+	// reconnects.
+	hub *notificationHub
 
 	mu        sync.RWMutex
 	transport controlTransport
@@ -179,6 +204,10 @@ type Tmux struct {
 	// the attempt's handshake wait so Close never queues behind it.
 	connecting    chan struct{}
 	connectCancel context.CancelFunc
+	// redialing is set while redialLoop runs on behalf of subscribers.
+	redialing bool
+	// done is closed by Close so background work can stop waiting.
+	done chan struct{}
 
 	closeOnce sync.Once
 	closeErr  error
@@ -273,6 +302,7 @@ func (t *Tmux) liveRouter(ctx context.Context) (*router, error) {
 			}
 			return nil, err
 		}
+		t.connected(r)
 		return r, nil
 	}
 }
@@ -297,9 +327,14 @@ func (t *Tmux) dialAndHandshake(ctx context.Context) (controlTransport, *router,
 		if err != nil {
 			return nil, nil, err
 		}
-		r := newRouter(transport)
+		r := newRouter(transport, t.eventSink())
 		err = t.awaitHandshake(ctx, r)
 		if err == nil {
+			if t.dial.noDetachOnDestroy {
+				// Queued ahead of any user command; the reply is not waited
+				// for, so a fake that never answers cannot wedge a connect.
+				r.fireAndForget("refresh-client -f no-detach-on-destroy")
+			}
 			return transport, r, nil
 		}
 		_ = r.close()
@@ -402,6 +437,9 @@ func (t *Tmux) Close() error {
 		t.closed = true
 		cancel, connecting := t.connectCancel, t.connecting
 		t.mu.Unlock()
+		if t.done != nil {
+			close(t.done)
+		}
 		if cancel != nil {
 			cancel()
 		}
@@ -418,21 +456,11 @@ func (t *Tmux) Close() error {
 		case transport != nil:
 			t.closeErr = transport.Close()
 		}
+		if t.hub != nil {
+			t.hub.close()
+		}
 	})
 	return t.closeErr
-}
-
-// events exposes the router's asynchronous event stream.
-func (t *Tmux) events() <-chan Event {
-	if t == nil {
-		return nil
-	}
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	if t.router == nil {
-		return nil
-	}
-	return t.router.eventsChannel()
 }
 
 func (t *Tmux) runCommand(command string) (commandResult, error) {

@@ -105,7 +105,7 @@ func TestRouterRunCommandError(t *testing.T) {
 
 func TestRouterEmitsEvents(t *testing.T) {
 	ft := newFakeTransport()
-	r := newRouterWithInit(ft, false)
+	r, events := newEventRouter(ft, false)
 	defer r.close()
 
 	go func() {
@@ -125,7 +125,7 @@ func TestRouterEmitsEvents(t *testing.T) {
 	}
 
 	select {
-	case evt := <-r.eventsChannel():
+	case evt := <-events:
 		if evt.Name != "window-layout-changed" {
 			t.Fatalf("unexpected event: %#v", evt)
 		}
@@ -150,7 +150,6 @@ func TestRouterEnqueueSendError(t *testing.T) {
 	r := &router{
 		transport: &errorTransport{err: sendErr},
 		inflight:  make(map[string]*commandState),
-		events:    make(chan Event, 1),
 		closed:    make(chan struct{}),
 		ready:     make(chan struct{}),
 	}
@@ -178,9 +177,8 @@ func TestRouterRemoveFromStackNonTail(t *testing.T) {
 		inflight: map[string]*commandState{
 			"2": state,
 		},
-		stack:  []string{"1", "2", "3"},
-		events: make(chan Event, 1),
-		ready:  make(chan struct{}),
+		stack: []string{"1", "2", "3"},
+		ready: make(chan struct{}),
 	}
 
 	r.finishCommand("2", "1", "0", nil, "")
@@ -197,15 +195,16 @@ func TestRouterRemoveFromStackNonTail(t *testing.T) {
 }
 
 func TestRouterAppendOutputEdgeCases(t *testing.T) {
+	events := make(chan Event, 2)
 	r := &router{
 		inflight: make(map[string]*commandState),
-		events:   make(chan Event, 2),
+		sink:     func(e Event) { events <- e },
 		ready:    make(chan struct{}),
 	}
 
 	r.appendOutput("orphan")
 	select {
-	case evt := <-r.events:
+	case evt := <-events:
 		if evt.Name != "orphan-output" {
 			t.Fatalf("expected orphan-output event, got %#v", evt)
 		}
@@ -216,7 +215,7 @@ func TestRouterAppendOutputEdgeCases(t *testing.T) {
 	r.stack = []string{"7"}
 	r.appendOutput("dangling")
 	select {
-	case evt := <-r.events:
+	case evt := <-events:
 		if evt.Name != "unknown-command-output" {
 			t.Fatalf("expected unknown-command-output event, got %#v", evt)
 		}
@@ -226,15 +225,16 @@ func TestRouterAppendOutputEdgeCases(t *testing.T) {
 }
 
 func TestRouterUnexpectedEndEmitsErrorEvent(t *testing.T) {
+	events := make(chan Event, 1)
 	r := &router{
 		inflight: make(map[string]*commandState),
-		events:   make(chan Event, 1),
+		sink:     func(e Event) { events <- e },
 		ready:    make(chan struct{}),
 	}
 
 	r.handleEnd("%end 100 9 1")
 	select {
-	case evt := <-r.events:
+	case evt := <-events:
 		if evt.Name != "unexpected-end" {
 			t.Fatalf("expected unexpected-end event, got %#v", evt)
 		}
@@ -263,7 +263,7 @@ func TestRouterInitialCommandAbsorbed(t *testing.T) {
 	ft.lines <- "%begin 1712000000 0 0"
 	ft.lines <- "%end 1712000000 0 0"
 
-	r := newRouter(ft)
+	r := newRouter(ft, nil)
 	defer r.close()
 
 	// ready should be closed once the initial pair is consumed.
@@ -294,7 +294,7 @@ func TestRouterInitialCommandWithOutput(t *testing.T) {
 	ft.lines <- "session created"
 	ft.lines <- "%end 1712000000 0 0"
 
-	r := newRouter(ft)
+	r := newRouter(ft, nil)
 	defer r.close()
 
 	<-r.ready
@@ -323,7 +323,7 @@ func TestRouterInitialCommandWithEvents(t *testing.T) {
 	ft.lines <- "%begin 1712000000 0 0"
 	ft.lines <- "%end 1712000000 0 0"
 
-	r := newRouter(ft)
+	r := newRouter(ft, nil)
 	defer r.close()
 
 	<-r.ready
@@ -434,7 +434,7 @@ func (f *orderedFakeTransport) Close() error {
 
 func TestRouterPercentLinesAsOutputInsideCommand(t *testing.T) {
 	ft := newFakeTransport()
-	r := newRouterWithInit(ft, false)
+	r, events := newEventRouter(ft, false)
 	defer r.close()
 
 	// Simulate capture-pane -p output that contains lines starting with %.
@@ -475,7 +475,7 @@ func TestRouterPercentLinesAsOutputInsideCommand(t *testing.T) {
 
 	// Verify no spurious events were emitted.
 	select {
-	case evt := <-r.eventsChannel():
+	case evt := <-events:
 		t.Fatalf("unexpected event: %#v", evt)
 	default:
 	}
@@ -483,13 +483,13 @@ func TestRouterPercentLinesAsOutputInsideCommand(t *testing.T) {
 
 func TestRouterPercentLinesAsEventsOutsideCommand(t *testing.T) {
 	ft := newFakeTransport()
-	r := newRouterWithInit(ft, false)
+	r, events := newEventRouter(ft, false)
 	defer r.close()
 
 	// When no command is inflight, %-prefixed lines should still be events.
 	ft.lines <- "%window-add @1"
 
-	evt := <-r.eventsChannel()
+	evt := <-events
 	if evt.Name != "window-add" {
 		t.Fatalf("expected window-add event, got %#v", evt)
 	}

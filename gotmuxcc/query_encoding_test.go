@@ -18,9 +18,12 @@ type formatTransport struct {
 
 	lines chan string
 	done  chan error
+	quit  chan struct{}
 
-	mu   sync.Mutex
-	sent []string
+	mu         sync.Mutex
+	sent       []string
+	closing    bool
+	responders sync.WaitGroup
 
 	closeOnce sync.Once
 }
@@ -30,6 +33,7 @@ func newFormatTransport(records ...map[string]string) *formatTransport {
 		records: records,
 		lines:   make(chan string, 64),
 		done:    make(chan error, 1),
+		quit:    make(chan struct{}),
 	}
 }
 
@@ -53,22 +57,41 @@ func formatArgument(cmd string) (string, bool) {
 func (f *formatTransport) Send(cmd string) error {
 	f.mu.Lock()
 	f.sent = append(f.sent, cmd)
+	if f.closing {
+		f.mu.Unlock()
+		return errors.New("transport closed")
+	}
+	f.responders.Add(1)
 	f.mu.Unlock()
 
 	format, ok := formatArgument(cmd)
 	if !ok {
+		f.responders.Done()
 		return fmt.Errorf("no -F or -p format in %q", cmd)
 	}
 	go func() {
-		f.lines <- "%begin 1 1 1"
+		defer f.responders.Done()
+		send := func(line string) bool {
+			select {
+			case f.lines <- line:
+				return true
+			case <-f.quit:
+				return false
+			}
+		}
+		if !send("%begin 1 1 1") {
+			return
+		}
 		for _, record := range f.records {
 			// tmux writes the expanded format verbatim, so a value holding a
 			// newline arrives as more than one line.
 			for _, line := range strings.Split(fillFormat(format, record), "\n") {
-				f.lines <- line
+				if !send(line) {
+					return
+				}
 			}
 		}
-		f.lines <- "%end 1 1 1"
+		send("%end 1 1 1")
 	}()
 	return nil
 }
@@ -79,6 +102,11 @@ func (f *formatTransport) Done() <-chan error { return f.done }
 
 func (f *formatTransport) Close() error {
 	f.closeOnce.Do(func() {
+		f.mu.Lock()
+		f.closing = true
+		f.mu.Unlock()
+		close(f.quit)
+		f.responders.Wait()
 		close(f.lines)
 		close(f.done)
 	})

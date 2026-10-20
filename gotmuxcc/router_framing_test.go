@@ -203,13 +203,13 @@ func TestRouterGuardPrefixesAreNotSubstringMatched(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ft := newFakeTransport()
-			r := newRouterWithInit(ft, false)
+			r, events := newEventRouter(ft, false)
 			defer r.close()
 
 			ft.lines <- tc.line
 
 			select {
-			case evt := <-r.eventsChannel():
+			case evt := <-events:
 				if evt.Name != tc.name {
 					t.Fatalf("expected %q event, got %#v", tc.name, evt)
 				}
@@ -238,7 +238,7 @@ func TestRouterGuardPrefixesAreNotSubstringMatched(t *testing.T) {
 // being bound to a queued request.
 func TestRouterMalformedBeginDoesNotConsumePendingRequest(t *testing.T) {
 	ft := newFakeTransport()
-	r := newRouterWithInit(ft, false)
+	r, events := newEventRouter(ft, false)
 	defer r.close()
 
 	done := make(chan error, 1)
@@ -254,7 +254,7 @@ func TestRouterMalformedBeginDoesNotConsumePendingRequest(t *testing.T) {
 	ft.lines <- "%begin abc 1 0"
 
 	select {
-	case evt := <-r.eventsChannel():
+	case evt := <-events:
 		if evt.Name != "malformed-begin" {
 			t.Fatalf("expected malformed-begin event, got %#v", evt)
 		}
@@ -282,13 +282,13 @@ func TestRouterMalformedBeginDoesNotConsumePendingRequest(t *testing.T) {
 // the line is not a guard.
 func TestRouterGuardWithTrailingFieldIsRejected(t *testing.T) {
 	ft := newFakeTransport()
-	r := newRouterWithInit(ft, false)
+	r, events := newEventRouter(ft, false)
 	defer r.close()
 
 	ft.lines <- "%end 100 1 1 extra"
 
 	select {
-	case evt := <-r.eventsChannel():
+	case evt := <-events:
 		if evt.Name != "malformed-end" {
 			t.Fatalf("expected malformed-end event, got %#v", evt)
 		}
@@ -311,13 +311,13 @@ func TestRouterMalformedGuardShapes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ft := newFakeTransport()
-			r := newRouterWithInit(ft, false)
+			r, events := newEventRouter(ft, false)
 			defer r.close()
 
 			ft.lines <- tc.line
 
 			select {
-			case evt := <-r.eventsChannel():
+			case evt := <-events:
 				if evt.Name != tc.want {
 					t.Fatalf("expected %q event, got %#v", tc.want, evt)
 				}
@@ -332,13 +332,13 @@ func TestRouterMalformedGuardShapes(t *testing.T) {
 // arriving at depth 0 with nothing to attribute it to.
 func TestRouterErrorGuardWithoutRequestEmitsEvent(t *testing.T) {
 	ft := newFakeTransport()
-	r := newRouterWithInit(ft, false)
+	r, events := newEventRouter(ft, false)
 	defer r.close()
 
 	ft.lines <- "%error 100 9 1"
 
 	select {
-	case evt := <-r.eventsChannel():
+	case evt := <-events:
 		if evt.Name != "unexpected-error" {
 			t.Fatalf("expected unexpected-error event, got %#v", evt)
 		}
@@ -350,9 +350,10 @@ func TestRouterErrorGuardWithoutRequestEmitsEvent(t *testing.T) {
 // TestRouterOpenBlockWithoutStateTreatsGuardsAsOutput asserts a block whose
 // state has gone missing cannot be closed by a guard-shaped line.
 func TestRouterOpenBlockWithoutStateTreatsGuardsAsOutput(t *testing.T) {
+	events := make(chan Event, 2)
 	r := &router{
 		inflight: make(map[string]*commandState),
-		events:   make(chan Event, 2),
+		sink:     func(e Event) { events <- e },
 		ready:    make(chan struct{}),
 		stack:    []string{"7"},
 	}
@@ -360,7 +361,7 @@ func TestRouterOpenBlockWithoutStateTreatsGuardsAsOutput(t *testing.T) {
 	r.handleLine("%end 100 7 1")
 
 	select {
-	case evt := <-r.events:
+	case evt := <-events:
 		if evt.Name != "unknown-command-output" {
 			t.Fatalf("expected unknown-command-output event, got %#v", evt)
 		}
@@ -381,7 +382,7 @@ func TestParseFrameRejectsMismatchedKeyword(t *testing.T) {
 // for commands typed by this control client.
 func TestRouterInitialBlockDoesNotBindPendingRequest(t *testing.T) {
 	ft := newFakeTransport()
-	r := newRouter(ft)
+	r := newRouter(ft, nil)
 	defer r.close()
 
 	go func() {

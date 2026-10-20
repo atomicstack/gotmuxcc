@@ -38,9 +38,12 @@ func (d *lazyDialer) count() int {
 }
 
 // connectedTransport returns a scripted transport whose handshake has already
-// arrived, ready to answer the given responses in order.
+// arrived, ready to answer the given responses in order. The first thing the
+// client sends on a new connection is the no-detach-on-destroy flag, so a
+// reply for it is scripted ahead of the given responses.
 func connectedTransport(responses ...scriptedResponse) *scriptedTransport {
-	tr := newScriptedTransport(responses)
+	flag := scriptedResponse{match: "refresh-client -f no-detach-on-destroy", lines: []string{"%begin 1712000000 1 1", "%end 1712000000 1 1"}}
+	tr := newScriptedTransport(append([]scriptedResponse{flag}, responses...))
 	for _, line := range handshakeLines {
 		tr.lines <- line
 	}
