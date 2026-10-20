@@ -4,10 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
-
-const querySeparator = "-:-"
 
 type query struct {
 	tmux      *Tmux
@@ -46,6 +45,30 @@ func (q *query) vars(v ...string) *query {
 	return q
 }
 
+// format returns the tmux format that carries the requested variables. Each
+// value is written netstring style, "<byte length>:<value>", with nothing
+// between fields: tmux's n: modifier (format.c, strlen) supplies the length,
+// so a value may contain anything at all without shifting the fields after
+// it. That matters because several of these values are not ours: a pane title
+// is set by whatever program runs in the pane, a path by whoever named the
+// directory. A fixed separator would let either of them corrupt every later
+// field. The n: modifier needs tmux 3.2 or later.
+func (q *query) format() string {
+	var b strings.Builder
+	for _, variable := range q.variables {
+		fmt.Fprintf(&b, "#{n:%s}:#{%s}", variable, variable)
+	}
+	return b.String()
+}
+
+// formatFlag is the flag the command takes its format with.
+func (q *query) formatFlag() string {
+	if q.command[0] == "display-message" {
+		return "-p"
+	}
+	return "-F"
+}
+
 func (q *query) build() (string, error) {
 	if q.tmux == nil {
 		return "", errors.New("gotmuxcc: query has no tmux instance")
@@ -61,17 +84,7 @@ func (q *query) build() (string, error) {
 	}
 
 	if len(q.variables) > 0 {
-		formats := make([]string, len(q.variables))
-		for idx, variable := range q.variables {
-			formats[idx] = fmt.Sprintf("#{%s}", variable)
-		}
-		format := strings.Join(formats, querySeparator)
-		format = quoteArgument(format)
-		if q.command[0] == "display-message" {
-			parts = append(parts, "-p", format)
-		} else {
-			parts = append(parts, "-F", format)
-		}
+		parts = append(parts, q.formatFlag(), quoteArgument(q.format()))
 	}
 
 	for _, pa := range q.posArgs {
@@ -107,60 +120,107 @@ type queryOutput struct {
 	variables []string
 }
 
-func (o *queryOutput) collect() []queryResult {
+// collect decodes one record per output line. A line the decoder cannot
+// account for is an error rather than a best guess: mapping it onto the wrong
+// fields is exactly what the encoding exists to prevent, and only a tmux bug
+// or a desynchronised connection can produce one.
+// errRecordIncomplete reports that a declared length runs past the end of the
+// line. tmux writes the expanded format verbatim, so a value that contains a
+// newline splits its record over more than one output line.
+var errRecordIncomplete = errors.New("gotmuxcc: record continues on the next line")
+
+// collect decodes one record per output line, joining lines when a value
+// contained a newline. A line the decoder cannot account for is an error
+// rather than a best guess: mapping it onto the wrong fields is exactly what
+// the encoding exists to prevent, and only a tmux bug or a desynchronised
+// connection can produce one.
+func (o *queryOutput) collect() ([]queryResult, error) {
 	results := make([]queryResult, 0)
 	if len(o.variables) == 0 {
-		return results
+		return results, nil
 	}
 
+	pending := ""
 	for _, line := range o.result.Lines {
-		if line == "" {
+		if pending != "" {
+			line = pending + "\n" + line
+		} else if line == "" {
 			continue
 		}
-
-		stripped := line
-		if strings.HasPrefix(stripped, "'") {
-			stripped = strings.TrimPrefix(stripped, "'")
-			if strings.HasSuffix(stripped, "'") {
-				stripped = strings.TrimSuffix(stripped, "'")
-			}
+		entry, err := decodeRecord(line, o.variables)
+		if errors.Is(err, errRecordIncomplete) {
+			pending = line
+			continue
 		}
-
-		values := strings.SplitN(stripped, querySeparator, len(o.variables))
-		if len(values) < len(o.variables) {
-			missing := len(o.variables) - len(values)
-			extra := make([]string, missing)
-			values = append(values, extra...)
+		if err != nil {
+			return nil, err
 		}
-
-		entry := make(queryResult)
-		for idx, variable := range o.variables {
-			entry[variable] = values[idx]
-		}
+		pending = ""
 		results = append(results, entry)
 	}
+	if pending != "" {
+		return nil, fmt.Errorf("gotmuxcc: malformed record: output ended inside %q", pending)
+	}
 
-	return results
+	return results, nil
 }
 
-// collectAs converts every record in the output with conv. It is the shared
-// body of the List* methods, which would otherwise each repeat the same
-// collect/make/append loop once per entity type.
-func collectAs[T any](o *queryOutput, t *Tmux, conv func(queryResult, *Tmux) *T) []*T {
-	results := o.collect()
+// decodeRecord parses one line in the encoding format produces.
+func decodeRecord(line string, variables []string) (queryResult, error) {
+	entry := make(queryResult, len(variables))
+	rest := line
+	for _, variable := range variables {
+		colon := strings.IndexByte(rest, ':')
+		if colon <= 0 || !isUnsignedDecimal(rest[:colon]) {
+			return nil, fmt.Errorf("gotmuxcc: malformed record: no length for %s in %q", variable, line)
+		}
+		n, err := strconv.Atoi(rest[:colon])
+		if err != nil {
+			return nil, fmt.Errorf("gotmuxcc: malformed record: bad length for %s in %q: %w", variable, line, err)
+		}
+		rest = rest[colon+1:]
+		if n > len(rest) {
+			return nil, fmt.Errorf("%w: %s declares %d bytes but %d remain in %q", errRecordIncomplete, variable, n, len(rest), line)
+		}
+		entry[variable] = rest[:n]
+		rest = rest[n:]
+	}
+	if rest != "" {
+		return nil, fmt.Errorf("gotmuxcc: malformed record: %d trailing bytes after %s in %q", len(rest), variables[len(variables)-1], line)
+	}
+	return entry, nil
+}
+
+// listAs runs q and converts every record in its output with conv. It is the
+// shared body of the List* methods, which would otherwise each repeat the same
+// run/decode/convert sequence once per entity type.
+func listAs[T any](ctx context.Context, q *query, conv func(queryResult, *Tmux) *T) ([]*T, error) {
+	output, err := q.runContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	results, err := output.collect()
+	if err != nil {
+		return nil, err
+	}
 	items := make([]*T, 0, len(results))
 	for _, result := range results {
-		items = append(items, conv(result, t))
+		items = append(items, conv(result, q.tmux))
 	}
-	return items
+	return items, nil
 }
 
-func (o *queryOutput) one() queryResult {
-	collected := o.collect()
-	if len(collected) == 0 {
-		return queryResult{}
+// one returns the first record, or an empty one when the command printed
+// nothing.
+func (o *queryOutput) one() (queryResult, error) {
+	collected, err := o.collect()
+	if err != nil {
+		return nil, err
 	}
-	return collected[0]
+	if len(collected) == 0 {
+		return queryResult{}, nil
+	}
+	return collected[0], nil
 }
 
 func (o *queryOutput) raw() string {
@@ -180,15 +240,7 @@ func (q *query) argv() []string {
 	parts = append(parts, q.command...)
 	parts = append(parts, q.flagArgs...)
 	if len(q.variables) > 0 {
-		formats := make([]string, len(q.variables))
-		for idx, variable := range q.variables {
-			formats[idx] = fmt.Sprintf("#{%s}", variable)
-		}
-		flag := "-F"
-		if q.command[0] == "display-message" {
-			flag = "-p"
-		}
-		parts = append(parts, flag, strings.Join(formats, querySeparator))
+		parts = append(parts, q.formatFlag(), q.format())
 	}
 	parts = append(parts, q.posArgs...)
 	return parts
@@ -208,12 +260,10 @@ func (q *query) runExec() (*queryOutput, error) {
 	if err != nil {
 		return nil, err
 	}
-	var lines []string
-	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
-		if line != "" {
-			lines = append(lines, line)
-		}
-	}
+	// Keep every line, blank ones included: a record whose value holds
+	// consecutive newlines needs them to decode. Only the newline tmux
+	// appends after the last record is removed.
+	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
 	return &queryOutput{
 		result:    commandResult{Command: strings.Join(args, " "), Lines: lines},
 		variables: append([]string(nil), q.variables...),

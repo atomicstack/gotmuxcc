@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -46,13 +47,19 @@ func connectedTransport(responses ...scriptedResponse) *scriptedTransport {
 	return tr
 }
 
-var formatVariable = regexp.MustCompile(`#\{([^}]+)\}`)
+var formatVariable = regexp.MustCompile(`#\{(n:)?([^}]+)\}`)
 
 // fillFormat renders a tmux -F format the way tmux would, substituting the
-// given variable values and leaving unknown variables empty.
+// given variable values and leaving unknown variables empty. The n: modifier
+// expands to the byte length of the variable, as in format.c (strlen).
 func fillFormat(format string, values map[string]string) string {
 	return formatVariable.ReplaceAllStringFunc(format, func(m string) string {
-		return values[m[2:len(m)-1]]
+		sub := formatVariable.FindStringSubmatch(m)
+		value := values[sub[2]]
+		if sub[1] != "" {
+			return strconv.Itoa(len(value))
+		}
+		return value
 	})
 }
 

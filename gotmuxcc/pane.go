@@ -163,16 +163,15 @@ func (r queryResult) toPane(t *Tmux) *Pane {
 
 // ListPanes lists panes within a session.
 func (s *Session) ListPanes() ([]*Pane, error) {
-	output, err := s.tmux.query().
+	q := s.tmux.query().
 		cmd("list-panes").
 		fargs("-s", "-t", s.target()).
-		paneVars().
-		run()
+		paneVars()
+	panes, err := listAs(context.Background(), q, queryResult.toPane)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list panes: %w", err)
 	}
-
-	return collectAs(output, s.tmux, queryResult.toPane), nil
+	return panes, nil
 }
 
 // GetPaneByIndex returns a pane within a window by index.

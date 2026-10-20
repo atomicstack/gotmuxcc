@@ -81,13 +81,12 @@ func (s *scriptedTransport) Close() error {
 }
 
 func formatRecord(vars []string, overrides map[string]string) string {
-	values := make([]string, len(vars))
-	for i, key := range vars {
-		if val, ok := overrides[key]; ok {
-			values[i] = val
-		}
+	var b strings.Builder
+	for _, key := range vars {
+		val := overrides[key]
+		fmt.Fprintf(&b, "%d:%s", len(val), val)
 	}
-	return strings.Join(values, querySeparator)
+	return b.String()
 }
 
 func TestWindowCommands(t *testing.T) {

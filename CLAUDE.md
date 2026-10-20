@@ -34,7 +34,7 @@ The Makefile pins `GOCACHE` and `GOMODCACHE` to local directories (`.gocache/`, 
 
 1. **Public API** (`gotmuxcc/`) — `Tmux` struct is the entry point. Methods on `Tmux`, `Session`, `Window`, and `Pane` mirror the gotmux API. Created via `NewTmux(socketPath)` or `DefaultTmux()`.
 
-2. **Query Builder** (`gotmuxcc/query.go`) — Fluent builder that assembles tmux commands with format-variable (`#{...}`) substitution, separated by `"-:-"`. Parses multi-field responses back into `queryResult` maps.
+2. **Query Builder** (`gotmuxcc/query.go`) — Fluent builder that assembles tmux commands with format-variable (`#{...}`) substitution; each value is length-prefixed (`#{n:var}:#{var}`, netstring style) so replies decode unambiguously whatever the values contain. Parses multi-field responses back into `queryResult` maps.
 
 3. **Router** (`gotmuxcc/router.go`) — Concurrency-safe command dispatcher. Tracks pending/inflight commands, parses `%begin/%end/%error` control-mode frames, correlates responses, and surfaces async `%`-prefixed events. Runs a read loop goroutine and a transport-done observer.
 

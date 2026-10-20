@@ -45,6 +45,9 @@ func (t *Tmux) GetServerInformation() (*Server, error) {
 		return nil, err
 	}
 
-	server := output.one().toServer(t)
-	return server, nil
+	record, err := output.one()
+	if err != nil {
+		return nil, err
+	}
+	return record.toServer(t), nil
 }

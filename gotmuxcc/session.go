@@ -84,10 +84,10 @@ func (t *Tmux) ListSessions() ([]*Session, error) {
 // tmux replies the call returns ctx.Err(); the command itself has already been
 // written to tmux and simply has its reply discarded.
 func (t *Tmux) ListSessionsContext(ctx context.Context) ([]*Session, error) {
-	output, err := t.query().
+	q := t.query().
 		cmd("list-sessions").
-		sessionVars().
-		runContext(ctx)
+		sessionVars()
+	sessions, err := listAs(ctx, q, queryResult.toSession)
 	if errors.Is(err, ErrNoServer) {
 		// No server means no sessions, which is an answer rather than a
 		// failure.
@@ -96,8 +96,7 @@ func (t *Tmux) ListSessionsContext(ctx context.Context) ([]*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to list sessions: %w", err)
 	}
-
-	return collectAs(output, t, queryResult.toSession), nil
+	return sessions, nil
 }
 
 // HasSession returns true if the session exists.
@@ -164,8 +163,11 @@ func (t *Tmux) NewSession(op *SessionOptions) (*Session, error) {
 		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
 
-	session := output.one().toSession(t)
-	return session, nil
+	record, err := output.one()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create session: %w", err)
+	}
+	return record.toSession(t), nil
 }
 
 // New creates a session with default options.

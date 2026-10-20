@@ -101,16 +101,15 @@ func (w *Window) ListPanes() ([]*Pane, error) {
 }
 
 func (w *Window) listPanesContext(ctx context.Context) ([]*Pane, error) {
-	output, err := w.tmux.query().
+	q := w.tmux.query().
 		cmd("list-panes").
 		fargs("-t", w.Id).
-		paneVars().
-		runContext(ctx)
+		paneVars()
+	panes, err := listAs(ctx, q, queryResult.toPane)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list panes: %w", err)
 	}
-
-	return collectAs(output, w.tmux, queryResult.toPane), nil
+	return panes, nil
 }
 
 // Kill terminates the window.
@@ -327,16 +326,15 @@ func (t *Tmux) ListAllWindowsContext(ctx context.Context) ([]*Window, error) {
 }
 
 func (t *Tmux) listAllWindowsDirect(ctx context.Context) ([]*Window, error) {
-	output, err := t.query().
+	q := t.query().
 		cmd("list-windows").
 		fargs("-a").
-		windowVars().
-		runContext(ctx)
+		windowVars()
+	windows, err := listAs(ctx, q, queryResult.toWindow)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list all windows: %w", err)
 	}
-
-	return collectAs(output, t, queryResult.toWindow), nil
+	return windows, nil
 }
 
 // ListAllPanes lists all panes across sessions, preserving aggregate rows.
@@ -390,16 +388,15 @@ func (t *Tmux) ListAllPanesContext(ctx context.Context) ([]*Pane, error) {
 }
 
 func (t *Tmux) listAllPanesDirect(ctx context.Context) ([]*Pane, error) {
-	output, err := t.query().
+	q := t.query().
 		cmd("list-panes").
 		fargs("-a").
-		paneVars().
-		runContext(ctx)
+		paneVars()
+	panes, err := listAs(ctx, q, queryResult.toPane)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list all panes: %w", err)
 	}
-
-	return collectAs(output, t, queryResult.toPane), nil
+	return panes, nil
 }
 
 // GetWindowById retrieves a window by its ID.
@@ -473,16 +470,15 @@ func (s *Session) listWindowsContext(ctx context.Context) ([]*Window, error) {
 }
 
 func (s *Session) listWindowsWithTarget(ctx context.Context, target string) ([]*Window, error) {
-	output, err := s.tmux.query().
+	q := s.tmux.query().
 		cmd("list-windows").
 		fargs("-t", target).
-		windowVars().
-		runContext(ctx)
+		windowVars()
+	windows, err := listAs(ctx, q, queryResult.toWindow)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list windows: %w", err)
 	}
-
-	return collectAs(output, s.tmux, queryResult.toWindow), nil
+	return windows, nil
 }
 
 // GetWindowByName returns a window by its name within the session.
@@ -538,7 +534,11 @@ func (s *Session) NewWindow(op *NewWindowOptions) (*Window, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to create window: %w", err)
 	}
-	return output.one().toWindow(s.tmux), nil
+	record, err := output.one()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create window: %w", err)
+	}
+	return record.toWindow(s.tmux), nil
 }
 
 // New creates a new window with default options.

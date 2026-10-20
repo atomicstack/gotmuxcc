@@ -73,15 +73,14 @@ func (t *Tmux) ListClients() ([]*Client, error) {
 
 // ListClientsContext is ListClients with cancellation.
 func (t *Tmux) ListClientsContext(ctx context.Context) ([]*Client, error) {
-	output, err := t.query().
+	q := t.query().
 		cmd("list-clients").
-		clientVars().
-		runContext(ctx)
+		clientVars()
+	clients, err := listAs(ctx, q, queryResult.toClient)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list clients: %w", err)
 	}
-
-	return collectAs(output, t, queryResult.toClient), nil
+	return clients, nil
 }
 
 // GetClientByTty retrieves a client by tty identifier.

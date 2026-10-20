@@ -17,7 +17,7 @@ func TestQueryBuildWithVariables(t *testing.T) {
 		t.Fatalf("build returned error: %v", err)
 	}
 
-	expected := "list-panes -a -F '#{pane_id}-:-#{pane_index}' %0"
+	expected := "list-panes -a -F '#{n:pane_id}:#{pane_id}#{n:pane_index}:#{pane_index}' %0"
 	if built != expected {
 		t.Fatalf("expected %q, got %q", expected, built)
 	}
@@ -59,14 +59,17 @@ func TestQueryOutputCollect(t *testing.T) {
 	qo := &queryOutput{
 		result: commandResult{
 			Lines: []string{
-				"'foo-:-bar'",
-				"'baz-:-qux'",
+				"3:foo3:bar",
+				"3:baz3:qux",
 			},
 		},
 		variables: []string{"first", "second"},
 	}
 
-	collected := qo.collect()
+	collected, err := qo.collect()
+	if err != nil {
+		t.Fatalf("collect returned error: %v", err)
+	}
 	expected := []queryResult{
 		{"first": "foo", "second": "bar"},
 		{"first": "baz", "second": "qux"},

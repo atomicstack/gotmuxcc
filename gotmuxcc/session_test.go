@@ -51,7 +51,7 @@ func TestSessionListAndGet(t *testing.T) {
 	go func() {
 		for range tr.sendC {
 			tr.lines <- "%begin 1 1 1"
-			tr.lines <- "'sess-1-:-alert-:-1-:-sess-1-:-created-:-1-:-group-:-2-:-sess-1-:-/tmp-:-stack-:-3'"
+			tr.lines <- formatRecord(variablesOf((*query).sessionVars), map[string]string{varSessionName: "sess-1", varSessionId: "$1", varSessionPath: "/tmp", varSessionWindows: "3"})
 			tr.lines <- "%end 1 1 1"
 		}
 	}()
@@ -254,7 +254,7 @@ func TestNewSessionQuotesShellCommand(t *testing.T) {
 	go func() {
 		for range tr.sendC {
 			tr.lines <- "%begin 1 1 1"
-			tr.lines <- "'sess-1-:-alert-:-1-:-sess-1-:-created-:-1-:-group-:-2-:-sess-1-:-/tmp-:-stack-:-3'"
+			tr.lines <- formatRecord(variablesOf((*query).sessionVars), map[string]string{varSessionName: "sess-1", varSessionId: "$1", varSessionPath: "/tmp", varSessionWindows: "3"})
 			tr.lines <- "%end 1 1 1"
 		}
 	}()
