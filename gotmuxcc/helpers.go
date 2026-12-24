@@ -50,3 +50,14 @@ func atoi(value string) int {
 func atoi32(value string) int32 {
 	return int32(atoi(value))
 }
+
+// literalName escapes a session name, window name or pane title so tmux
+// stores it as given. tmux format-expands the name argument of new-session
+// -s, new-window -n, rename-session, rename-window and select-pane -T, which
+// rewrites "#S", "#{...}", "#(...)" and a trailing "#"; doubling every "#"
+// makes the expansion yield the original text. The rename commands grew a -n
+// flag for this in tmux 9759a5686 (2026-12-02), but the two creating commands
+// have none and older servers reject it, while doubling works everywhere.
+func literalName(name string) string {
+	return strings.ReplaceAll(name, "#", "##")
+}

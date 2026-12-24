@@ -139,7 +139,7 @@ func (t *Tmux) NewSession(op *SessionOptions) (*Session, error) {
 			if !checkSessionName(op.Name) {
 				return nil, errors.New("invalid tmux session name")
 			}
-			q.fargs("-s", op.Name)
+			q.fargs("-s", literalName(op.Name))
 		}
 		if op.StartDirectory != "" {
 			q.fargs("-c", op.StartDirectory)
@@ -308,12 +308,13 @@ func (s *Session) Kill() error {
 	return nil
 }
 
-// Rename renames the session.
+// Rename renames the session. The name is taken literally: tmux formats in
+// it ("#S", "#{...}") are not expanded.
 func (s *Session) Rename(name string) error {
 	_, err := s.tmux.query().
 		cmd("rename-session").
 		fargs("-t", s.target()).
-		pargs(name).
+		pargs(literalName(name)).
 		run()
 	if err != nil {
 		return fmt.Errorf("failed to rename session: %w", err)

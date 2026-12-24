@@ -292,11 +292,12 @@ func (p *Pane) ChooseTree(op *ChooseTreeOptions) error {
 	return nil
 }
 
-// Rename sets the pane's title via select-pane -T.
+// Rename sets the pane's title via select-pane -T. The title is taken
+// literally: tmux formats in it are not expanded.
 func (p *Pane) Rename(title string) error {
 	_, err := p.tmux.query().
 		cmd("select-pane").
-		fargs("-t", p.Id, "-T", title).
+		fargs("-t", p.Id, "-T", literalName(title)).
 		run()
 	if err != nil {
 		return fmt.Errorf("failed to rename pane: %w", err)

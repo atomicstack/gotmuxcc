@@ -122,12 +122,13 @@ func (w *Window) Kill() error {
 	return nil
 }
 
-// Rename changes the window's name.
+// Rename changes the window's name. The name is taken literally: tmux
+// formats in it ("#S", "#{...}") are not expanded.
 func (w *Window) Rename(newName string) error {
 	_, err := w.tmux.query().
 		cmd("rename-window").
 		fargs("-t", w.Id).
-		pargs(newName).
+		pargs(literalName(newName)).
 		run()
 	if err != nil {
 		return fmt.Errorf("failed to rename window: %w", err)
@@ -387,7 +388,7 @@ func (s *Session) NewWindow(op *NewWindowOptions) (*Window, error) {
 			q.fargs("-c", op.StartDirectory)
 		}
 		if op.WindowName != "" {
-			q.fargs("-n", op.WindowName)
+			q.fargs("-n", literalName(op.WindowName))
 		}
 		if op.DoNotAttach {
 			q.fargs("-d")
@@ -551,11 +552,12 @@ func (t *Tmux) ResizePane(target string, direction ResizeDirection, amount int) 
 	return nil
 }
 
-// RenamePane sets a pane's title via select-pane -T.
+// RenamePane sets a pane's title via select-pane -T. The title is taken
+// literally: tmux formats in it are not expanded.
 func (t *Tmux) RenamePane(target, title string) error {
 	_, err := t.query().
 		cmd("select-pane").
-		fargs("-t", target, "-T", title).
+		fargs("-t", target, "-T", literalName(title)).
 		run()
 	if err != nil {
 		return fmt.Errorf("failed to rename pane: %w", err)
