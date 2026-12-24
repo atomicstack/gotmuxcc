@@ -45,7 +45,7 @@ issuing many tmux operations from Go.
 
 ## Getting Started
 
-Requires Go 1.22+ and tmux 3.2 or later (structured queries rely on the `n:` format modifier).
+Requires Go 1.22+ and tmux 3.2 or later (the control client is started with `-N`).
 
 Install the module:
 
