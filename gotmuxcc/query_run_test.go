@@ -10,7 +10,7 @@ func TestQueryRunSuccess(t *testing.T) {
 
 	go func() {
 		<-tr.sendC
-		tr.respond("%begin 1 1 1", "3:one3:two", "%end 1 1 1")
+		tr.respond("%begin 1 1 1", "one|two|", "%end 1 1 1")
 	}()
 
 	q := newQuery(tmux).cmd("list-panes").vars("first", "second")
@@ -27,7 +27,7 @@ func TestQueryRunSuccess(t *testing.T) {
 		t.Fatalf("unexpected collect result: %#v", collected)
 	}
 
-	if qo.raw() != "3:one3:two" {
+	if qo.raw() != "one|two|" {
 		t.Fatalf("unexpected raw output: %q", qo.raw())
 	}
 
@@ -60,7 +60,7 @@ func TestQueryRunError(t *testing.T) {
 func TestQueryCollectHandlesSentinelInField(t *testing.T) {
 	qo := &queryOutput{
 		result: commandResult{
-			Lines: []string{"6:sess-111:/tmp/-:-foo5:stack1:3"},
+			Lines: []string{`sess-1|/tmp/-:-foo\|bar|stack|3|`},
 		},
 		variables: []string{"name", "path", "stack", "windows"},
 	}
@@ -72,7 +72,7 @@ func TestQueryCollectHandlesSentinelInField(t *testing.T) {
 	if len(res) != 1 {
 		t.Fatalf("expected single result, got %d", len(res))
 	}
-	if res[0].get("name") != "sess-1" || res[0].get("path") != "/tmp/-:-foo" || res[0].get("stack") != "stack" || res[0].get("windows") != "3" {
+	if res[0].get("name") != "sess-1" || res[0].get("path") != "/tmp/-:-foo|bar" || res[0].get("stack") != "stack" || res[0].get("windows") != "3" {
 		t.Fatalf("unexpected collected data: %#v", res[0])
 	}
 }

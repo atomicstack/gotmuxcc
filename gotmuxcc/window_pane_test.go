@@ -107,8 +107,8 @@ func (s *scriptedTransport) Close() error {
 func formatRecord(vars []string, overrides map[string]string) string {
 	var b strings.Builder
 	for _, key := range vars {
-		val := overrides[key]
-		fmt.Fprintf(&b, "%d:%s", len(val), val)
+		b.WriteString(tmuxQuote(overrides[key]))
+		b.WriteByte('|')
 	}
 	return b.String()
 }

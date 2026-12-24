@@ -5,7 +5,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
-	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -51,17 +51,29 @@ func connectedTransport(responses ...scriptedResponse) *scriptedTransport {
 	return tr
 }
 
-var formatVariable = regexp.MustCompile(`#\{(n:)?([^}]+)\}`)
+var formatVariable = regexp.MustCompile(`#\{(q:)?([^}]+)\}`)
+
+// tmuxQuote escapes a value the way tmux's q: modifier does (format.c,
+// format_quote_shell): a backslash before each shell-special byte.
+func tmuxQuote(value string) string {
+	var b strings.Builder
+	for i := 0; i < len(value); i++ {
+		if strings.IndexByte("|&;<>(){}$`\\\"'*?[# =%\n\t", value[i]) >= 0 {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(value[i])
+	}
+	return b.String()
+}
 
 // fillFormat renders a tmux -F format the way tmux would, substituting the
-// given variable values and leaving unknown variables empty. The n: modifier
-// expands to the byte length of the variable, as in format.c (strlen).
+// given variable values and leaving unknown variables empty.
 func fillFormat(format string, values map[string]string) string {
 	return formatVariable.ReplaceAllStringFunc(format, func(m string) string {
 		sub := formatVariable.FindStringSubmatch(m)
 		value := values[sub[2]]
 		if sub[1] != "" {
-			return strconv.Itoa(len(value))
+			return tmuxQuote(value)
 		}
 		return value
 	})

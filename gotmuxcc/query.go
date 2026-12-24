@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 )
 
@@ -46,17 +45,21 @@ func (q *query) vars(v ...string) *query {
 }
 
 // format returns the tmux format that carries the requested variables. Each
-// value is written netstring style, "<byte length>:<value>", with nothing
-// between fields: tmux's n: modifier (format.c, strlen) supplies the length,
-// so a value may contain anything at all without shifting the fields after
-// it. That matters because several of these values are not ours: a pane title
-// is set by whatever program runs in the pane, a path by whoever named the
-// directory. A fixed separator would let either of them corrupt every later
-// field. The n: modifier needs tmux 3.2 or later.
+// value is written through tmux's q: modifier (format.c, format_quote_shell),
+// which puts a backslash before "|" and "\\" among others, and is followed by
+// an unescaped "|". A value may therefore contain anything at all without
+// shifting the fields after it. That matters because several of these values
+// are not ours: a pane title is set by whatever program runs in the pane, a
+// path by whoever named the directory.
+//
+// Each variable appears exactly once. tmux looks some of them up from the OS
+// every time they are mentioned (pane_current_command, pane_current_path), so
+// an encoding that mentions a variable twice, such as a length prefix
+// "#{n:var}:#{var}", can see two different values in one record.
 func (q *query) format() string {
 	var b strings.Builder
 	for _, variable := range q.variables {
-		fmt.Fprintf(&b, "#{n:%s}:#{%s}", variable, variable)
+		fmt.Fprintf(&b, "#{q:%s}|", variable)
 	}
 	return b.String()
 }
@@ -124,8 +127,7 @@ type queryOutput struct {
 // account for is an error rather than a best guess: mapping it onto the wrong
 // fields is exactly what the encoding exists to prevent, and only a tmux bug
 // or a desynchronised connection can produce one.
-// errRecordIncomplete reports that a declared length runs past the end of the
-// line. tmux writes the expanded format verbatim, so a value that contains a
+// errRecordIncomplete reports that the line ends before the record does. tmux writes the expanded format verbatim, so a value that contains a
 // newline splits its record over more than one output line.
 var errRecordIncomplete = errors.New("gotmuxcc: record continues on the next line")
 
@@ -165,28 +167,36 @@ func (o *queryOutput) collect() ([]queryResult, error) {
 	return results, nil
 }
 
-// decodeRecord parses one line in the encoding format produces.
+// decodeRecord parses one record in the encoding format produces: a backslash
+// makes the next byte literal, whatever it is, and an unescaped "|" ends a
+// field. Not depending on which bytes tmux chooses to escape keeps this
+// correct across tmux versions, which differ on newline and tab.
 func decodeRecord(line string, variables []string) (queryResult, error) {
 	entry := make(queryResult, len(variables))
-	rest := line
-	for _, variable := range variables {
-		colon := strings.IndexByte(rest, ':')
-		if colon <= 0 || !isUnsignedDecimal(rest[:colon]) {
-			return nil, fmt.Errorf("gotmuxcc: malformed record: no length for %s in %q", variable, line)
+	var field strings.Builder
+	next := 0
+	for i := 0; i < len(line); i++ {
+		if next == len(variables) {
+			return nil, fmt.Errorf("gotmuxcc: malformed record: %d trailing bytes after %s in %q", len(line)-i, variables[len(variables)-1], line)
 		}
-		n, err := strconv.Atoi(rest[:colon])
-		if err != nil {
-			return nil, fmt.Errorf("gotmuxcc: malformed record: bad length for %s in %q: %w", variable, line, err)
+		switch c := line[i]; c {
+		case '\\':
+			i++
+			if i == len(line) {
+				// An escaped newline: the value continues on the next line.
+				return nil, fmt.Errorf("%w: %s ends in an escape in %q", errRecordIncomplete, variables[next], line)
+			}
+			field.WriteByte(line[i])
+		case '|':
+			entry[variables[next]] = field.String()
+			field.Reset()
+			next++
+		default:
+			field.WriteByte(c)
 		}
-		rest = rest[colon+1:]
-		if n > len(rest) {
-			return nil, fmt.Errorf("%w: %s declares %d bytes but %d remain in %q", errRecordIncomplete, variable, n, len(rest), line)
-		}
-		entry[variable] = rest[:n]
-		rest = rest[n:]
 	}
-	if rest != "" {
-		return nil, fmt.Errorf("gotmuxcc: malformed record: %d trailing bytes after %s in %q", len(rest), variables[len(variables)-1], line)
+	if next < len(variables) {
+		return nil, fmt.Errorf("%w: %s is not terminated in %q", errRecordIncomplete, variables[next], line)
 	}
 	return entry, nil
 }

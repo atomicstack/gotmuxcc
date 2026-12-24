@@ -173,6 +173,52 @@ func TestCollectRejectsMalformedRecord(t *testing.T) {
 	if _, err := qo.collect(); err == nil {
 		t.Fatalf("collect accepted a malformed record")
 	}
+
+	qo = &queryOutput{
+		result:    commandResult{Lines: []string{"one|two|three|"}},
+		variables: []string{"first", "second"},
+	}
+	if _, err := qo.collect(); err == nil {
+		t.Fatalf("collect accepted a record with more fields than were asked for")
+	}
+}
+
+// TestDecodeRecordUnescapes pins the decoding rule: a backslash makes the next
+// byte literal and an unescaped "|" ends a field. Newlines are covered both
+// ways, because tmux escapes them only since 2026 and older servers write
+// them bare.
+func TestDecodeRecordUnescapes(t *testing.T) {
+	variables := []string{"first", "second", "third"}
+	cases := []struct {
+		name  string
+		lines []string
+		want  [3]string
+	}{
+		{"plain", []string{`a|b|c|`}, [3]string{"a", "b", "c"}},
+		{"empty fields", []string{`||c|`}, [3]string{"", "", "c"}},
+		{"separator and backslash in a value", []string{`a\|b\\|\\\|x|c\ d|`}, [3]string{"a|b\\", "\\|x", "c d"}},
+		{"escaped newline", []string{`a\`, `b|c|d|`}, [3]string{"a\nb", "c", "d"}},
+		{"bare newline", []string{`a`, `b|c|d|`}, [3]string{"a\nb", "c", "d"}},
+		{"bare blank line", []string{`a`, ``, `b|c|d|`}, [3]string{"a\n\nb", "c", "d"}},
+		{"value ending in a backslash before a bare newline", []string{`a\\`, `b|c|d|`}, [3]string{"a\\\nb", "c", "d"}},
+	}
+	for _, tc := range cases {
+		qo := &queryOutput{result: commandResult{Lines: tc.lines}, variables: variables}
+		got, err := qo.collect()
+		if err != nil {
+			t.Errorf("%s: collect returned error: %v", tc.name, err)
+			continue
+		}
+		if len(got) != 1 {
+			t.Errorf("%s: expected 1 record, got %d", tc.name, len(got))
+			continue
+		}
+		for i, variable := range variables {
+			if got[0].get(variable) != tc.want[i] {
+				t.Errorf("%s: %s = %q, want %q", tc.name, variable, got[0].get(variable), tc.want[i])
+			}
+		}
+	}
 }
 
 // variablesOf returns the format variables a query builder method requests,
@@ -186,7 +232,7 @@ func variablesOf(fill func(*query) *query) []string {
 // TestListAllPanesReassemblesValueContainingNewline pins that a value holding a
 // newline — a directory name can — comes back intact. tmux writes the expanded
 // format verbatim, so such a record arrives split over two output lines, and
-// the declared length is what lets the decoder put it back together.
+// the decoder puts it back together.
 func TestListAllPanesReassemblesValueContainingNewline(t *testing.T) {
 	tr := newFormatTransport(map[string]string{
 		varPaneId:          "%0",
@@ -213,8 +259,7 @@ func TestListAllPanesReassemblesValueContainingNewline(t *testing.T) {
 // TestNewSessionExecPathKeepsEmptyLinesInsideRecord pins that the one-shot
 // exec path used while no server is running preserves a record's blank lines.
 // A value holding two consecutive newlines arrives with an empty line in the
-// middle; dropping it changes the value's length and the record no longer
-// decodes.
+// middle; dropping it changes the value.
 func TestNewSessionExecPathKeepsEmptyLinesInsideRecord(t *testing.T) {
 	stubTmuxExec(t, func(_ string, _ []string, _ string, args []string) ([]byte, error) {
 		for i, arg := range args {
