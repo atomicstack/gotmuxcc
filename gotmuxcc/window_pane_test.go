@@ -40,6 +40,11 @@ type scriptedTransport struct {
 	sent       []string
 	closing    bool
 	responders sync.WaitGroup
+	// lastReply is closed when the most recently scripted reply has been
+	// written. tmux answers commands in the order it received them, so each
+	// reply waits for the one before it; the client sends some commands
+	// without waiting for their replies.
+	lastReply chan struct{}
 
 	closeOnce sync.Once
 }
@@ -71,10 +76,20 @@ func (s *scriptedTransport) Send(cmd string) error {
 		return fmt.Errorf("unexpected command %q (expected %q)", cmd, resp.match)
 	}
 	s.responders.Add(1)
+	previous, written := s.lastReply, make(chan struct{})
+	s.lastReply = written
 	s.mu.Unlock()
 
 	go func(lines []string) {
 		defer s.responders.Done()
+		defer close(written)
+		if previous != nil {
+			select {
+			case <-previous:
+			case <-s.quit:
+				return
+			}
+		}
 		for _, line := range lines {
 			select {
 			case s.lines <- line:

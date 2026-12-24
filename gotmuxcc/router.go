@@ -676,8 +676,10 @@ func (r *router) failAll(err error) {
 		state.request.fail(err)
 	}
 
-	r.readyOnce.Do(func() { close(r.ready) })
+	// closed before ready, so nothing that wakes on ready can find the router
+	// still looking open.
 	r.closedOnce.Do(func() { close(r.closed) })
+	r.readyOnce.Do(func() { close(r.ready) })
 }
 
 // startWriter is lazy so a router that never sends commands needs no writer.

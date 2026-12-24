@@ -381,8 +381,11 @@ func (t *Tmux) awaitHandshake(ctx context.Context, r *router) error {
 		}
 		return fmt.Errorf("gotmuxcc: attach-session failed: %w", err)
 	}
-	if r.isClosed() {
-		err := r.failure()
+	// Ask for the recorded failure as well as whether closed has been
+	// signalled: a failing router records its error before it signals
+	// anything, and a handshake that woke between the two would otherwise be
+	// reported as a success on a dead connection.
+	if err := r.failure(); err != nil || r.isClosed() {
 		if noServerHandshake(err) {
 			return fmt.Errorf("%w: %v", ErrNoServer, err)
 		}
