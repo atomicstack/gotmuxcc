@@ -29,6 +29,8 @@ func (q *query) clientVars() *query {
 		varClientUid,
 		varClientUser,
 		varClientUtf8,
+		varClientActiveTheme,
+		varClientPending,
 		varClientWidth,
 		varClientWritten,
 	)
@@ -58,6 +60,8 @@ func (q queryResult) toClient(t *Tmux) *Client {
 		Uid:          atoi32(q.get(varClientUid)),
 		User:         q.get(varClientUser),
 		Utf8:         isOne(q.get(varClientUtf8)),
+		ActiveTheme:  q.get(varClientActiveTheme),
+		Pending:      atoi(q.get(varClientPending)),
 		Width:        atoi(q.get(varClientWidth)),
 		Written:      q.get(varClientWritten),
 		tmux:         t,

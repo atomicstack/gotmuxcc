@@ -22,11 +22,16 @@ func TestClientConversion(t *testing.T) {
 		varClientUtf8:        "1",
 		varClientWidth:       "120",
 		varClientWritten:     "1234",
+		varClientActiveTheme: "dark",
+		varClientPending:     "42",
 	}
 
 	cl := qr.toClient(&Tmux{})
 	if cl.Name != "client0" || cl.ControlMode != true || cl.Width != 120 || cl.Uid != 501 {
 		t.Fatalf("unexpected client conversion: %#v", cl)
+	}
+	if cl.ActiveTheme != "dark" || cl.Pending != 42 {
+		t.Fatalf("unexpected client theme or pending bytes: %#v", cl)
 	}
 }
 
@@ -149,11 +154,30 @@ func TestPaneConversion(t *testing.T) {
 		varPaneUnseenChanges:  "0",
 		varPaneWidth:          "120",
 		varPaneWindowIndex:    "1",
+		varPaneProgramState:   "blocked",
+		varPaneProgramKind:    "permission",
+		varPaneProgramName:    "demo",
+		varPaneProgramMessage: "needs input",
+		varPaneCommandLine:    "make test",
+		varPaneVisible:        "1",
+		varHistoryScrolled:    "7",
 	}
 
 	p := qr.toPane(&Tmux{})
 	if p.Id != "%1" || !p.Active || p.Width != 120 || p.WindowIndex != 1 {
 		t.Fatalf("unexpected pane conversion: %#v", p)
+	}
+	if p.ProgramState != "blocked" || p.ProgramKind != "permission" || p.ProgramName != "demo" || p.ProgramMessage != "needs input" {
+		t.Fatalf("unexpected pane program status: %#v", p)
+	}
+	if p.CommandLine != "make test" || !p.Visible || p.HistoryScrolled != 7 {
+		t.Fatalf("unexpected pane command line, visibility or scroll: %#v", p)
+	}
+
+	// A tmux that predates these formats expands them to nothing.
+	old := queryResult{varPaneId: "%2"}.toPane(&Tmux{})
+	if old.ProgramState != "" || old.Visible || old.HistoryScrolled != 0 {
+		t.Fatalf("formats missing from the reply must leave zero values: %#v", old)
 	}
 }
 

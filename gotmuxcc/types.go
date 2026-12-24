@@ -23,17 +23,23 @@ type Server struct {
 
 // Client represents a tmux client.
 type Client struct {
-	Activity     string
-	CellHeight   int
-	CellWidth    int
-	ControlMode  bool
-	Created      string
-	Discarded    string
-	Flags        string
-	Height       int
-	KeyTable     string
-	LastSession  string
-	Name         string
+	Activity string
+	// ActiveTheme is the theme tmux is using for the client, "dark" or
+	// "light", or empty when it is not known or tmux predates the format.
+	ActiveTheme string
+	CellHeight  int
+	CellWidth   int
+	ControlMode bool
+	Created     string
+	Discarded   string
+	Flags       string
+	Height      int
+	KeyTable    string
+	LastSession string
+	Name        string
+	// Pending is the number of bytes tmux has queued for the client's
+	// terminal and not yet written.
+	Pending      int
 	Pid          int32
 	Prefix       bool
 	Readonly     bool
@@ -134,13 +140,16 @@ type Window struct {
 
 // Pane represents a tmux pane.
 type Pane struct {
-	Active         bool
-	AtBottom       bool
-	AtLeft         bool
-	AtRight        bool
-	AtTop          bool
-	Bg             string
-	Bottom         string
+	Active   bool
+	AtBottom bool
+	AtLeft   bool
+	AtRight  bool
+	AtTop    bool
+	Bg       string
+	Bottom   string
+	// CommandLine is the command line the shell last reported with OSC 133,
+	// or empty.
+	CommandLine    string
 	CurrentCommand string
 	CurrentPath    string
 	Dead           bool
@@ -158,37 +167,52 @@ type Pane struct {
 	FloatingFlag bool
 	Format       bool
 	Height       int
-	Id           string
-	InMode       bool
-	Index        int
-	InputOff     bool
-	Last         bool
-	Left         string
-	Marked       bool
-	MarkedSet    bool
-	Mode         string
+	// HistoryScrolled is the number of lines the pane has scrolled into its
+	// history.
+	HistoryScrolled int
+	Id              string
+	InMode          bool
+	Index           int
+	InputOff        bool
+	Last            bool
+	Left            string
+	Marked          bool
+	MarkedSet       bool
+	Mode            string
 	// ModalFlag reports whether the pane is the window's modal pane.
-	ModalFlag     bool
-	Path          string
-	Pid           int32
-	Pipe          bool
-	Right         string
-	SearchString  string
-	SessionName   string
-	StartCommand  string
-	StartPath     string
-	Synchronized  bool
-	Tabs          string
-	Title         string
-	Top           string
-	Tty           string
-	UnseenChanges bool
+	ModalFlag bool
+	Path      string
+	Pid       int32
+	Pipe      bool
+	// ProgramState, ProgramKind, ProgramName and ProgramMessage are the
+	// status the program in the pane last reported with OSC 7501. State is
+	// one of "idle", "working", "done", "blocked" or "error"; Kind says what
+	// a blocked program is waiting for; Name is the program's own name. All
+	// are empty when nothing was reported or tmux predates the formats.
+	ProgramKind    string
+	ProgramMessage string
+	ProgramName    string
+	ProgramState   string
+	Right          string
+	SearchString   string
+	SessionName    string
+	StartCommand   string
+	StartPath      string
+	Synchronized   bool
+	Tabs           string
+	Title          string
+	Top            string
+	Tty            string
+	UnseenChanges  bool
 	// UnzoomedHeight and UnzoomedWidth are the pane's size when it is not
 	// zoomed.
 	UnzoomedHeight int
 	UnzoomedWidth  int
-	Width          int
-	WindowIndex    int
+	// Visible reports whether any attached client can currently see the
+	// pane.
+	Visible     bool
+	Width       int
+	WindowIndex int
 	// X and Y are the pane's position, and Z its z-index; floating panes stack
 	// above tiled ones.
 	X int
